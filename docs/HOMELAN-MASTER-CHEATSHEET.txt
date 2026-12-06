@@ -1,0 +1,235 @@
+================================================================================
+  HOMELAN SUITE — MASTER INSTRUCTIONS & COMMAND CHEAT SHEET
+  Compiled for Desktop 1 (ryz5000), Desktop 2, Laptops (Win/Linux), Android, iPad
+  GitHub Account: vikrang  |  Repo: https://github.com/vikrang/homelan-suite
+================================================================================
+
+1. QUICK REFERENCE — PORTS, URLS & DEFAULTS
+--------------------------------------------------------------------------------
+- Web Portal (Local):       http://localhost:8095
+- Web Portal (Home LAN):    http://192.168.1.18:8095  (replace with active PC IP)
+- UDP Peer Discovery Port:  8091
+- Default Security PIN:     1234  (change via Settings gear icon in top-right)
+- Port 8090 Note:           Avoided by default on Desktop 1 because hub/hub.py uses 8090.
+                            HomeLAN auto-picks the next free port if 8095 is busy.
+- UI Themes:                Calm Light Theme (default) + Soft Dark Theme (Moon/Sun icon).
+
+2. 3-ROUTER FLAT LAN SETUP (HATHWAY GX + TP-LINK ARCHER C64 + D-LINK DIR-825)
+--------------------------------------------------------------------------------
+Why: Secondary routers in default Router Mode create Double NAT, which breaks LAN
+discovery, SMB browsing, and Wake-on-LAN across rooms.
+
+- Hathway GX (Main Router):
+  * Keep DHCP Server = ENABLED here ONLY.
+  * Reserve static DHCP IPs for Desktop 1 (192.168.1.18), Desktop 2 (192.168.1.204),
+    and both laptops using their MAC addresses.
+
+- TP-Link Archer C64:
+  * Connect Ethernet from Hathway GX LAN port to Archer C64.
+  * Admin -> Advanced -> System -> Operation Mode -> select "Access Point" -> Save.
+
+- D-Link DIR-825:
+  * If firmware has Access Point Mode: enable it and connect Ethernet to Hathway GX.
+  * Manual AP Mode (works on all revisions):
+    1) Change DIR-825 LAN IP to unused IP on Hathway subnet (e.g. 192.168.1.3).
+    2) Set DHCP Server = DISABLED -> Save & Reboot.
+    3) Plug cable from Hathway GX into a LAN port (1-4) — leave WAN port EMPTY!
+
+- BIOS / UEFI Wake-on-LAN (on both Desktops):
+  * Use wired Ethernet cable.
+  * Enable "Wake on LAN" / "Power On By PCI-E".
+  * DISABLE "ErP Ready" / "Deep Sleep" / "EuP" (otherwise NIC loses power when off).
+
+3. WINDOWS SETUP (DESKTOP 1, DESKTOP 2 & WINDOWS LAPTOPS)
+--------------------------------------------------------------------------------
+Start HomeLAN Suite:
+  Double-click:  start-windows.bat
+
+Open Windows Firewall (run ONCE as Administrator on EVERY Windows PC so peers
+and the Android app can connect even if Windows marks the network as Public):
+  New-NetFirewallRule -DisplayName "HomeLAN Suite Web UI" -Direction Inbound -Protocol TCP -LocalPort 8095,8090 -Profile Any -Action Allow
+  New-NetFirewallRule -DisplayName "HomeLAN Suite Discovery" -Direction Inbound -Protocol UDP -LocalPort 8091 -Profile Any -Action Allow
+
+Full Automated Windows Setup (Admin PowerShell — Firewall + Ethernet WOL +
+Disable Fast Startup + 7-Zip + Optional Boot Task / Jellyfin / Tailscale):
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1 -InstallAutoStart
+  (Optional flags: -InstallJellyfin  -InstallTailscale)
+
+No-Admin Auto-Start on Sign-In:
+  Open HomeLAN Web UI -> Install & Setup tab -> enter PIN (1234) ->
+  click "Install Auto-Start on This PC".
+
+Install 7-Zip (unlocks .7z, .rar, .iso archives AND .cbr/.cb7 comic books):
+  winget install --id 7zip.7zip -e
+
+4. LINUX SETUP (LINUX LAPTOPS / DESKTOPS)
+--------------------------------------------------------------------------------
+Start HomeLAN Suite:
+  chmod +x start-linux.sh
+  ./start-linux.sh
+
+Full Automated Linux Setup (ethtool persistent WOL + p7zip-full + cifs-utils +
+firewall + systemd autostart):
+  chmod +x scripts/setup-linux.sh
+  sudo ./scripts/setup-linux.sh --autostart
+  (Optional flags: --jellyfin  --tailscale)
+
+No-Root Auto-Start:
+  Open HomeLAN Web UI -> Install & Setup tab -> click "Install Auto-Start on This PC"
+  (creates ~/.config/systemd/user/homelan.service).
+
+5. FILE MANAGER, EXPLORER ARROWS, READERS & ARCHIVES
+--------------------------------------------------------------------------------
+- Navigation Arrows:
+  * Back (Alt+Left), Forward (Alt+Right), Parent Folder Up (Alt+Up), Refresh.
+  * Click the dropdown arrow next to ANY breadcrumb folder to jump directly to
+    sibling or child subfolders in 1 click.
+  * Use the Subfolder Quick-Jump Strip right below the toolbar for 1-click folder entry.
+- Deleting Files:
+  * Use checkbox + Delete OR click the quick X button on any card/row.
+  * Automatically clears Windows Read-Only flags and refreshes immediately (no cache).
+- Built-In Inline Previewer (click Fullscreen button to expand to 100% screen):
+  * Images (gallery arrows), Videos (HTTP 206 Byte-Range seeking), Audio (bottom bar), PDF.
+  * Comic Books (.cbz, .cbr, .cb7, .cbt): Page slider, Fit Height / Fit Width / 2-Page,
+    click left/right or Left/Right arrow keys to flip pages.
+  * E-Books (.epub): Chapter selector + clean reading typography.
+  * Office (.docx, .xlsx, .pptx, .csv, .tsv): Pure-Python Word, multi-sheet Excel,
+    PowerPoint slides, and CSV table previewers.
+  * Code / Text: View, edit, and Save Changes directly.
+- Archives:
+  * Click .zip, .7z, .rar, .tar.gz, .tar.xz, .iso to inspect contents & extract
+    (password supported), or select items -> Zip / 7z to compress.
+
+6. RUNNING SCRIPTS (.py, start.bat, .sh) & FOLDER TERMINAL
+--------------------------------------------------------------------------------
+- Run Any Script Directly (on Local drives, Google Drive D:, or OneDrive):
+  1) Click any .py, .bat, .cmd, .ps1, or .sh file in the File Manager.
+  2) Click "Run Script" / "Run Python" in the preview modal header.
+  3) Pick mode:
+     - "Launch in Terminal Window" (best for start.bat, start.sh, web servers).
+     - "Run & Show Output Here" (best for .py scripts; captures stdout/stderr).
+  4) Enter Security PIN (default 1234; remembered for your browser session).
+
+- Open Terminal in Current Folder:
+  1) Browse to any local / Google Drive D: / OneDrive folder.
+  2) Click ">_ Terminal" in the toolbar.
+  3) Choose either:
+     - Open native PowerShell / CMD / Windows Terminal window right in that folder on PC, OR
+     - Run commands directly in the browser (works from iPad, Android, and laptops).
+
+7. CLOUD DRIVES (GOOGLE DRIVE 5TB, ONEDRIVE, MEGA, YANDEX, DROPBOX, WEBDAV)
+--------------------------------------------------------------------------------
+Open the "Cloud Drives" tab:
+- Method A — 1-Click Local Sync Folders:
+  * Auto-detects OneDrive, Google Drive (D:), Dropbox, MEGA, YandexDisk.
+  * Note: Windows reports your local C: SSD size (223 GB) for local sync/virtual
+    drives, so HomeLAN hides the fake 223 GB bar and labels them "Cloud Storage".
+- Method B — Direct WebDAV (Zero Installs):
+  * Built-in presets for Yandex Disk (https://webdav.yandex.com), pCloud, Koofr, Nextcloud.
+- Method C — Direct Cloud Login via rclone (Shows Real 5 TB / 50 GB Cloud Quota!):
+  * Click "Install rclone Engine" once (already installed on Desktop 1: rclone v1.76.0).
+  * Pick Google Drive / OneDrive / MEGA / Yandex / Dropbox / pCloud / Box, type a name,
+    and click "Sign In & Mount Cloud".
+
+Mount an rclone Remote as a Real Windows Drive Letter (e.g., Y: for MEGA, M: for GDrive):
+  1) Install WinFsp once:
+     winget install WinFsp.WinFsp
+  2) List your exact remote names:
+     rclone listremotes
+  3) IMPORTANT: Run in a NORMAL (NON-ADMINISTRATOR) PowerShell window and do NOT use
+     --network-mode (Admin mounts are invisible to normal File Explorer & HomeLAN!).
+  4) Mount in background (stays mounted even after closing PowerShell):
+     Start-Process rclone -ArgumentList 'mount','mega:','Y:','--links','--vfs-cache-mode','full','--vfs-cache-max-size','10G','--volname','Mega Drive' -WindowStyle Hidden
+     Start-Process rclone -ArgumentList 'mount','gdrive:','M:','--links','--vfs-cache-mode','full','--vfs-cache-max-size','10G','--volname','Google Drive' -WindowStyle Hidden
+  5) Wait ~4 seconds, then click Refresh next to Storage Pool in HomeLAN Suite.
+  6) To unmount a background rclone mount:
+     Stop-Process -Name rclone -Force
+
+Mount an rclone Remote on Linux:
+  mkdir -p ~/cloud/gdrive
+  rclone mount gdrive: ~/cloud/gdrive --vfs-cache-mode full --vfs-cache-max-size 10G --daemon
+  # Unmount:
+  fusermount -u ~/cloud/gdrive
+
+8. ANDROID APP, ANDROID PAIRING & IPAD
+--------------------------------------------------------------------------------
+- Install Native Android APK (over Wi-Fi):
+  * Open HomeLAN -> Install & Setup tab -> scan the APK QR Code or tap
+    "Install Android APK" (serves android-app/app/build/outputs/apk/debug/app-debug.apk).
+  * Rebuild APK after code edits (in android-app folder):
+    & "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.13-bin\5xuhj0ry160q40clulazy9h7d\gradle-8.13\bin\gradle.bat" assembleDebug
+- Install Web App (PWA) on Android / iPad:
+  * Scan main QR code -> Android Chrome: Menu -> Install app; iPad Safari: Share -> Add to Home Screen.
+- Pair Android Phone Storage into HomeLAN File Manager:
+  * Click "+ Android" in the sidebar.
+  * Wi-Fi FTP (Easiest): Start FTP Server in Material Files / CX File Explorer /
+    Solid Explorer / Mi File Manager -> paste ftp://IP:PORT -> Test & Mount.
+  * Wireless ADB (Android 11+): Settings -> Developer Options -> Wireless Debugging ->
+    Pair device with pairing code -> enter Pairing IP:Port + 6-digit code.
+- Native SMB Mount from Mobile:
+  * iPad Files app: Connect to Server -> smb://192.168.1.18
+  * Android CX File Explorer / Solid Explorer -> SMB -> 192.168.1.18
+
+9. GITHUB SYNC FOR ALL 53 PROJECTS (ACCOUNT: vikrang)
+--------------------------------------------------------------------------------
+All 53 unique projects from scratch, C:\, Desktop, and qoder backup are synced to
+private repositories under https://github.com/vikrang.
+
+On Desktop 2 / Any Windows Laptop (Clone or Pull All 53 Projects in 1 Command):
+  1) Install GitHub CLI (or download portable gh.exe) and sign in once:
+     winget install --id GitHub.cli -e
+     gh auth login --hostname github.com --git-protocol https --web
+     gh auth setup-git
+  2) Download clone-all-windows.ps1 from HomeLAN -> Install & Setup tab, then run:
+     powershell -ExecutionPolicy Bypass -File .\clone-all-windows.ps1
+     (Clones all 53 projects into C:\Users\<you>\Projects\; re-run anytime to git pull!)
+  3) Open any project folder (e.g. homelan-suite) in Antigravity on Desktop 2.
+
+On Linux Laptops / Desktops:
+  gh auth login && gh auth setup-git
+  chmod +x clone-all-linux.sh && ./clone-all-linux.sh
+  (Clones/pulls all 53 projects into ~/projects)
+
+Push New / Updated Projects from Desktop 1 Anytime:
+  powershell -ExecutionPolicy Bypass -File C:\Users\r_vik\.gemini\antigravity\scratch\sync-projects-to-github.ps1
+
+10. RUNNING PROJECTS ON ANDROID USING TERMUX
+--------------------------------------------------------------------------------
+1) Install Termux from F-Droid (NOT Google Play Store):
+   https://f-droid.org/packages/com.termux/
+2) One-time setup inside Termux:
+   pkg update -y && pkg upgrade -y
+   pkg install -y python git gh openssh clang
+   termux-setup-storage
+   gh auth login
+   gh auth setup-git
+3) Clone & run HomeLAN Suite on Android:
+   mkdir -p ~/projects && cd ~/projects
+   git clone https://github.com/vikrang/homelan-suite.git
+   cd homelan-suite
+   pip install fastapi uvicorn psutil python-multipart aiofiles httpx segno
+   termux-wake-lock
+   python -m backend.run --no-open
+   (Open http://localhost:8095 on phone or http://<phone-ip>:8095 on Wi-Fi)
+4) Run any other GitHub project (e.g., cpr-scanner, DeepTrack, PulseDeck):
+   cd ~/projects
+   git clone https://github.com/vikrang/cpr-scanner.git
+   cd cpr-scanner
+   pip install -r requirements.txt
+   python app.py
+   (For numpy/pandas projects on Termux, first run: pkg install python-numpy python-pandas)
+
+11. TROUBLESHOOTING QUICK CHECKS
+--------------------------------------------------------------------------------
+- Desktop 2 shows "Online (SMB)" without "Open Suite" / "Shutdown" buttons:
+  * Start start-windows.bat on Desktop 2 and run the 2 New-NetFirewallRule commands
+    (Section 3) as Administrator on Desktop 2, then tap Recheck.
+- Guest PC doesn't show its own local drives in browser:
+  * Browsers block local disk access. Download homelan-suite.zip from Install & Setup
+    (or git clone) and run start-windows.bat / ./start-linux.sh on the guest PC.
+- "Storage root not found" on Y: drive:
+  * The background rclone mount stopped. Re-run the Start-Process rclone command
+    in Section 7 and refresh Storage Pool.
+- Old UI still visible after an update:
+  * Restart start-windows.bat and press Ctrl + F5 in your browser.
+================================================================================

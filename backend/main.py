@@ -836,6 +836,8 @@ def api_download_script(script_name: str):
         "linux-start": (BASE_DIR / "start-linux.sh", "start-linux.sh"),
         "router-guide": (BASE_DIR / "docs" / "ROUTER-AND-NETWORK-GUIDE.md", "ROUTER-AND-NETWORK-GUIDE.md"),
         "user-manual": (BASE_DIR / "docs" / "USER-MANUAL.md", "HomeLAN-User-Manual.md"),
+        "guide-docx": (BASE_DIR / "docs" / "HomeLAN-Complete-Guide.docx", "HomeLAN-Complete-Guide.docx"),
+        "cheatsheet-txt": (BASE_DIR / "docs" / "HOMELAN-MASTER-CHEATSHEET.txt", "HOMELAN-MASTER-CHEATSHEET.txt"),
         "clone-all-windows": (BASE_DIR / "scripts" / "clone-all-windows.ps1", "clone-all-windows.ps1"),
         "clone-all-linux": (BASE_DIR / "scripts" / "clone-all-linux.sh", "clone-all-linux.sh"),
         "sync-github": (BASE_DIR / "scripts" / "sync-projects-to-github.ps1", "sync-projects-to-github.ps1"),
