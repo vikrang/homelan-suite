@@ -285,9 +285,11 @@ async def save_uploaded_files(
         parts = [p for p in raw_name.replace("\\", "/").split("/") if p and p not in (".", "..")]
         if not parts:
             parts = [f"upload_{idx}"]
-        target_path = (dest_dir / Path(*parts)).resolve()
+        target_path = Path(os.path.abspath(str(dest_dir / Path(*parts))))
+        root_abs = os.path.abspath(str(root_path))
         try:
-            target_path.relative_to(root_path)
+            if os.path.commonpath([root_abs, str(target_path)]) != root_abs:
+                raise ValueError("Path escapes root")
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid upload path: {raw_name}")
 
@@ -301,9 +303,10 @@ async def save_uploaded_files(
                 await out.write(chunk)
                 written += len(chunk)
 
+        rel_saved = os.path.relpath(str(target_path), root_abs).replace("\\", "/")
         saved.append({
             "name": target_path.name,
-            "rel_path": str(target_path.relative_to(root_path)).replace("\\", "/"),
+            "rel_path": rel_saved,
             "size": written,
         })
     return saved
@@ -439,11 +442,14 @@ def create_batch_zip_temp(root_id: str, rel_paths: list[str]) -> Path:
                 continue
             if target.is_dir():
                 base = target.parent
-                for r, _, files in os.walk(target):
+                for r, dirs, files in os.walk(target):
                     rp_dir = Path(r)
+                    if not files and not dirs:
+                        rel_dir = str(rp_dir.relative_to(base)).replace("\\", "/")
+                        zf.writestr(f"{rel_dir}/", "")
                     for fname in files:
                         fp = rp_dir / fname
-                        zf.write(fp, arcname=str(fp.relative_to(base)))
+                        zf.write(fp, arcname=str(fp.relative_to(base)).replace("\\", "/"))
             else:
                 zf.write(target, arcname=target.name)
     return tmp_path

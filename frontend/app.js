@@ -1536,26 +1536,40 @@
           }),
         });
         toast(`${clip.mode === "move" ? "Moved" : "Copied"} ${clip.items.length} item(s)`, "success");
-      } else if (state.activeNodeId === "local") {
-        // Cross-machine LAN stream pull from remote peer directly into this PC!
-        toast(`Streaming ${clip.items.length} file(s) across LAN…`, "info");
-        for (const rel of clip.items) {
-          await apiFetch("/files/pull-from-peer", {
+      } else {
+        // Cross-machine LAN transfer (works in ALL directions: Peer->Local, Local->Peer, Peer->Peer; files & folders!)
+        const verb = clip.mode === "move" ? "Moving" : "Copying";
+        const widget = $("#transferWidget");
+        const fill = $("#transferFill");
+        const title = $("#transferTitle");
+        const stats = $("#transferStats");
+        if (widget) {
+          widget.classList.remove("hidden");
+          title.textContent = `${verb} ${clip.items.length} item(s) across LAN…`;
+          fill.style.width = "50%";
+          stats.textContent = "Streaming files & folders…";
+        }
+        try {
+          const res = await apiFetch("/files/peer-transfer", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               src_node_id: clip.nodeId,
               src_root_id: clip.rootId,
-              src_rel_path: rel,
+              src_rel_paths: clip.items,
+              dst_node_id: state.activeNodeId,
               dst_root_id: state.activeRootId,
               dst_rel_path: state.currentRelPath,
+              mode: clip.mode,
             }),
           }, "local");
+          toast(
+            `LAN ${clip.mode === "move" ? "move" : "copy"} complete (${res.files ?? clip.items.length} file(s), ${formatBytes(res.size || 0)})!`,
+            "success"
+          );
+        } finally {
+          if (widget) widget.classList.add("hidden");
         }
-        toast(`Cross-PC LAN copy complete!`, "success");
-      } else {
-        toast("To copy between two PCs, switch to the destination PC's own HomeLAN URL or copy into This PC.", "info");
-        return;
       }
 
       if (clip.mode === "move") state.clipboard = null;

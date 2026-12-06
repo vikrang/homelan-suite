@@ -71,6 +71,7 @@ from .files import (
 )
 from .media import scan_media_items
 from .network_scan import list_smb_shares_for_host, scan_home_network
+from .peer_transfer import execute_peer_transfer
 from .power import normalize_mac, scan_arp_neighbors, schedule_local_power_action, send_wol
 from .readers import get_comic_info, get_comic_page_response, read_epub_book, read_office_document
 from .runner import open_terminal_at_folder, run_script, run_shell_command
@@ -224,6 +225,16 @@ class CrossNodeCopyRequest(BaseModel):
     src_rel_path: str
     dst_root_id: str
     dst_rel_path: str = ""
+
+
+class PeerTransferRequest(BaseModel):
+    src_node_id: str
+    src_root_id: str
+    src_rel_paths: list[str]
+    dst_node_id: str
+    dst_root_id: str
+    dst_rel_path: str = ""
+    mode: str = "copy"  # copy | move
 
 
 class AndroidFtpPairRequest(BaseModel):
@@ -1088,42 +1099,32 @@ def api_batch_download(payload: BatchDownloadRequest, background_tasks: Backgrou
 
 @app.post("/api/files/pull-from-peer")
 async def api_pull_from_peer(payload: CrossNodeCopyRequest) -> dict[str, Any]:
-    """Stream a file directly over LAN from another HomeLAN peer into a local drive/folder."""
-    try:
-        base_url = discovery_service.get_peer_base_url(payload.src_node_id)
-        if not base_url:
-            raise ValueError("Source must be a remote peer")
-        _, dst_dir = safe_resolve(payload.dst_root_id, payload.dst_rel_path)
-    except (KeyError, ValueError, PermissionError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    """Stream a file or entire directory over LAN from another HomeLAN peer into a local drive/folder."""
+    res = await execute_peer_transfer(
+        src_node_id=payload.src_node_id,
+        src_root_id=payload.src_root_id,
+        src_rel_paths=[payload.src_rel_path],
+        dst_node_id="local",
+        dst_root_id=payload.dst_root_id,
+        dst_rel_path=payload.dst_rel_path,
+        mode="copy",
+    )
+    first = (res.get("details") or [{}])[0]
+    return {"status": "copied", "file": first.get("name", ""), "is_dir": first.get("is_dir", False), "files": res.get("files", 0), "size": res.get("size", 0)}
 
-    if not dst_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Destination folder not found")
 
-    filename = Path(payload.src_rel_path).name or "pulled_file"
-    dst_file = dst_dir / filename
-    if dst_file.exists():
-        stem, suf = dst_file.stem, dst_file.suffix
-        i = 1
-        while (dst_dir / f"{stem} ({i}){suf}").exists():
-            i += 1
-        dst_file = dst_dir / f"{stem} ({i}){suf}"
-
-    total = 0
-    async with httpx.AsyncClient(timeout=None) as client:
-        async with client.stream(
-            "GET",
-            f"{base_url}/api/files/stream",
-            params={"root_id": payload.src_root_id, "rel_path": payload.src_rel_path, "download": "true"},
-        ) as resp:
-            if resp.status_code >= 400:
-                raise HTTPException(status_code=resp.status_code, detail="Failed to stream file from remote peer")
-            with open(dst_file, "wb") as f:
-                async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
-                    f.write(chunk)
-                    total += len(chunk)
-
-    return {"status": "copied", "file": dst_file.name, "size": total}
+@app.post("/api/files/peer-transfer")
+async def api_peer_transfer(payload: PeerTransferRequest) -> dict[str, Any]:
+    """Copy or move files and directories across any two HomeLAN PCs (Peer->Local, Local->Peer, Peer->Peer)."""
+    return await execute_peer_transfer(
+        src_node_id=payload.src_node_id,
+        src_root_id=payload.src_root_id,
+        src_rel_paths=payload.src_rel_paths,
+        dst_node_id=payload.dst_node_id,
+        dst_root_id=payload.dst_root_id,
+        dst_rel_path=payload.dst_rel_path,
+        mode=payload.mode,
+    )
 
 
 # -------------------- Archives --------------------
