@@ -827,19 +827,59 @@
     if (item.category === "image") {
       body.innerHTML = `<img src="${esc(url)}" alt="${esc(item.name)}" />`;
     } else if (item.category === "video") {
+      const bgAudio = $("#globalAudio");
+      if (bgAudio && !bgAudio.paused) bgAudio.pause();
       body.innerHTML = `
         <video controls autoplay playsinline src="${esc(url)}"></video>
         <div class="muted" style="margin-top:10px;">
           Streaming via HTTP Byte-Range • <a href="${esc(url)}" target="_blank">Open raw stream (VLC / Infuse)</a>
         </div>`;
     } else if (item.category === "audio") {
-      playInAudioBar(item);
+      // Stop background bar so only ONE audio player plays at a time (prevents duplicate audio when pausing)
+      const bgAudio = $("#globalAudio");
+      if (bgAudio) {
+        bgAudio.pause();
+        bgAudio.removeAttribute("src");
+        bgAudio.load();
+      }
+      $("#audioBar")?.classList.add("hidden");
       body.innerHTML = `
-        <div style="text-align:center; padding:24px;">
-          <div style="font-size:4rem; margin-bottom:12px;">🎵</div>
-          <h3>${esc(item.name)}</h3>
-          <audio controls autoplay src="${esc(url)}" style="width:min(520px, 85vw); margin-top:12px;"></audio>
+        <div style="text-align:center; padding:24px; max-width:560px; margin:0 auto;">
+          <div style="font-size:3.2rem; margin-bottom:10px;">🎵</div>
+          <h3 style="margin:0 0 6px;">${esc(item.name)}</h3>
+          <div class="muted" style="margin-bottom:14px;">${formatBytes(item.size)}</div>
+          <audio id="previewAudio" controls autoplay src="${esc(url)}" style="width:min(520px, 85vw);"></audio>
+          <div class="card-actions" style="justify-content:center; margin-top:14px;">
+            <button type="button" id="btnAudioTogglePlay" class="btn btn-primary btn-sm">⏸ Pause</button>
+            <button type="button" id="btnAudioMinimize" class="btn btn-ghost btn-sm">Minimize to Bottom Bar</button>
+          </div>
         </div>`;
+      const pa = $("#previewAudio");
+      const toggleBtn = $("#btnAudioTogglePlay");
+      if (pa && toggleBtn) {
+        const syncBtn = () => {
+          toggleBtn.textContent = pa.paused ? "▶ Play" : "⏸ Pause";
+        };
+        pa.addEventListener("play", syncBtn);
+        pa.addEventListener("pause", syncBtn);
+        pa.addEventListener("ended", syncBtn);
+        toggleBtn.addEventListener("click", () => {
+          if (pa.paused) pa.play().catch(() => {});
+          else pa.pause();
+        });
+        syncBtn();
+      }
+      $("#btnAudioMinimize")?.addEventListener("click", () => {
+        const resumeTime = pa ? pa.currentTime : 0;
+        const wasPlaying = pa ? !pa.paused : true;
+        if (pa) {
+          pa.pause();
+          pa.removeAttribute("src");
+          pa.load();
+        }
+        closeModal("previewModal");
+        playInAudioBar(item, resumeTime, wasPlaying);
+      });
     } else if (item.category === "pdf") {
       body.innerHTML = `<iframe src="${esc(url)}"></iframe>`;
     } else if (item.category === "comic") {
@@ -1074,14 +1114,24 @@
     }
   }
 
-  function playInAudioBar(item) {
+  function playInAudioBar(item, startTime = 0, autoPlay = true) {
     const bar = $("#audioBar");
     const audio = $("#globalAudio");
     $("#audioTitle").textContent = item.name;
     $("#audioSub").textContent = formatBytes(item.size);
     audio.src = directStreamUrl(state.activeRootId, item.rel_path, false);
     bar.classList.remove("hidden");
-    audio.play().catch(() => {});
+    const begin = () => {
+      if (startTime > 0 && Number.isFinite(startTime)) {
+        try { audio.currentTime = startTime; } catch (_) {}
+      }
+      if (autoPlay) audio.play().catch(() => {});
+    };
+    if (startTime > 0) {
+      audio.addEventListener("loadedmetadata", begin, { once: true });
+    } else {
+      begin();
+    }
   }
 
   // ==================== File Uploads (High-Speed Streaming XHR) ====================
@@ -1148,7 +1198,15 @@
     if (!m) return;
     m.classList.add("hidden");
     if (id === "previewModal") {
-      $("#previewBody").innerHTML = "";
+      const pBody = $("#previewBody");
+      pBody.querySelectorAll("audio, video").forEach((el) => {
+        try {
+          el.pause();
+          el.removeAttribute("src");
+          el.load();
+        } catch (_) {}
+      });
+      pBody.innerHTML = "";
       state.activeComicNav = null;
       m.classList.remove("is-fullscreen");
       const expBtn = $("#btnPreviewExpand");
@@ -3005,7 +3063,12 @@
       }
     });
     $("#btnCloseAudio").addEventListener("click", () => {
-      $("#globalAudio").pause();
+      const a = $("#globalAudio");
+      if (a) {
+        a.pause();
+        a.removeAttribute("src");
+        a.load();
+      }
       $("#audioBar").classList.add("hidden");
     });
 
