@@ -32,12 +32,14 @@ object LanDiscoveryService {
 
     private val SCAN_PORTS = listOf(
         8095 to "homelan",
+        8090 to "homelan",
+        8096 to "jellyfin",
         445 to "smb",
         3389 to "rdp",
+        135 to "windows_rpc",
         22 to "ssh",
         9100 to "printer",
         631 to "ipp_printer",
-        8096 to "jellyfin",
         80 to "http",
     )
 
@@ -368,21 +370,37 @@ object LanDiscoveryService {
             if (h != ip) h.substringBefore(".") else ""
         }.getOrDefault("")
 
-        var isHomeLan = openPorts.contains(8095)
+        var isHomeLan = false
+        var homeLanPort = 8095
         var homeLanName = ""
         var homeLanNodeId = ""
         var mac = ""
-        var os = "Unknown"
+        var os = when {
+            openPorts.contains(445) || openPorts.contains(3389) || openPorts.contains(135) -> "Windows"
+            openPorts.contains(22) -> "Linux"
+            else -> "Unknown"
+        }
 
-        if (isHomeLan) {
-            runCatching {
-                val info = apiClient.probeNode("http://$ip:8095")
+        // Probe candidate HomeLAN ports (8095, 8090) and verify actual /api/info response
+        val candidatePorts = listOf(8095, 8090).filter { openPorts.contains(it) }
+        for (p in candidatePorts) {
+            val info = runCatching { apiClient.probeNode("http://$ip:$p") }.getOrNull()
+            if (info != null && info.nodeId.isNotBlank()) {
+                isHomeLan = true
+                homeLanPort = p
                 homeLanName = info.hostname
                 homeLanNodeId = info.nodeId
                 mac = info.mac
-                os = info.os
+                os = info.os.ifBlank { os }
                 if (hostname.isBlank()) hostname = info.hostname
+                break
             }
+        }
+        // Clean false "homelan" service tag if port 8090 belonged to another app (not HomeLAN)
+        val finalServices = if (isHomeLan) {
+            services.distinct()
+        } else {
+            services.filterNot { it == "homelan" }.distinct()
         }
 
         val isPrinter = openPorts.contains(9100) || openPorts.contains(631)
@@ -391,12 +409,12 @@ object LanDiscoveryService {
             hostname = hostname,
             mac = mac,
             openPorts = openPorts,
-            services = services,
+            services = finalServices,
             isHomeLan = isHomeLan,
             isPrinter = isPrinter,
             homeLanNodeId = homeLanNodeId,
             homeLanName = homeLanName,
-            homeLanPort = 8095,
+            homeLanPort = homeLanPort,
             os = os,
         )
     }

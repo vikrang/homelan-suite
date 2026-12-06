@@ -246,7 +246,7 @@ private fun ScannedHostCard(
             Icon(
                 imageVector = when {
                     host.isPrinter -> Icons.Rounded.Print
-                    host.isHomeLan || host.openPorts.contains(445) -> Icons.Rounded.Computer
+                    host.isHomeLan || host.openPorts.contains(445) || host.openPorts.contains(3389) || host.openPorts.contains(135) || host.openPorts.contains(22) -> Icons.Rounded.Computer
                     else -> Icons.Rounded.Router
                 },
                 contentDescription = null,

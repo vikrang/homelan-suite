@@ -578,28 +578,25 @@ private fun DevicePowerCard(
                     }
                 }
             } else if (runtime.status == DeviceStatus.ONLINE_NO_SUITE) {
-                // Desktop IS already booted & online on LAN, but HomeLAN backend on port 8095 isn't running yet
+                // Desktop IS already booted & online on LAN, but HomeLAN backend didn't answer on 8095/8090
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier.weight(1.25f),
-                        colors = ButtonDefaults.buttonColors(
-                            disabledContainerColor = HomeLanColors.CardElevated,
-                            disabledContentColor = HomeLanColors.TextMuted,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                    OutlinedButton(
+                        onClick = onOpenWebSuite,
+                        enabled = device.lanIp.isNotBlank(),
+                        modifier = Modifier.weight(1.1f),
+                        border = BorderStroke(1.dp, HomeLanColors.Border),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Already Booted (WOL Off)", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Rounded.Language, contentDescription = null, tint = HomeLanColors.Accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Try Suite", color = HomeLanColors.TextPrimary, maxLines = 1, style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
                         onClick = onRecheck,
-                        modifier = Modifier.weight(0.85f),
+                        modifier = Modifier.weight(0.95f),
                         border = BorderStroke(1.dp, HomeLanColors.Primary),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
                     ) {

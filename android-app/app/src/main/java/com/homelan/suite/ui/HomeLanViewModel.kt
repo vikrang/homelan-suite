@@ -11,6 +11,7 @@ import com.homelan.suite.model.AppSettings
 import com.homelan.suite.model.DeviceKind
 import com.homelan.suite.model.DeviceRuntimeState
 import com.homelan.suite.model.DeviceStatus
+import com.homelan.suite.model.NodeStats
 import com.homelan.suite.model.DirectoryListing
 import com.homelan.suite.model.DiskHealthReport
 import com.homelan.suite.model.FileEntry
@@ -277,10 +278,32 @@ class HomeLanViewModel(application: Application) : AndroidViewModel(application)
             val lanUrl = device.lanBaseUrl()
             val remoteUrl = device.remoteBaseUrl()
 
-            // Stage 1: Try HomeLAN Suite API on LAN first (fast 2s timeout), then Remote/Tailscale/DDNS host
-            var stats = if (lanUrl.isNotBlank()) runCatching { apiClient.probeNode(lanUrl) }.getOrNull() else null
-            var activeUrl = if (stats != null) lanUrl else ""
+            // Stage 1: Try HomeLAN Suite API on saved port AND fallback ports (8095, 8090, 8096) on LAN
+            var stats: NodeStats? = null
+            var activeUrl = ""
+            var discoveredPort = device.port
             var viaRemote = false
+
+            val cleanLanIp = device.lanIp.trim()
+            if (cleanLanIp.isNotBlank()) {
+                val candidateUrls = if (cleanLanIp.startsWith("http://") || cleanLanIp.startsWith("https://")) {
+                    listOf(cleanLanIp.trimEnd('/') to device.port)
+                } else {
+                    listOf(device.port, 8095, 8090, 8096)
+                        .filter { it > 0 }
+                        .distinct()
+                        .map { p -> "http://$cleanLanIp:$p" to p }
+                }
+                for ((url, p) in candidateUrls) {
+                    val res = runCatching { apiClient.probeNode(url) }.getOrNull()
+                    if (res != null && res.nodeId.isNotBlank()) {
+                        stats = res
+                        activeUrl = url
+                        discoveredPort = p
+                        break
+                    }
+                }
+            }
 
             if (stats == null && remoteUrl.isNotBlank()) {
                 stats = runCatching { apiClient.probeNode(remoteUrl) }.getOrNull()
@@ -291,11 +314,20 @@ class HomeLanViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (stats != null) {
-                // Keep device MAC/OS updated from live probe
-                if (stats.mac.isNotBlank() && (device.mac.isBlank() || device.os == "Unknown")) {
+                // Keep device MAC, OS, and live HomeLAN port updated from probe
+                val needsMetaUpdate = (stats.mac.isNotBlank() && device.mac.isBlank()) ||
+                    (device.os == "Unknown" && stats.os.isNotBlank()) ||
+                    (!viaRemote && discoveredPort != device.port) ||
+                    !device.isHomeLan
+                if (needsMetaUpdate) {
                     val merged = repository.upsertDiscovered(
                         _uiState.value.devices,
-                        device.copy(mac = stats.mac, os = stats.os.ifBlank { device.os }),
+                        device.copy(
+                            mac = stats.mac.ifBlank { device.mac },
+                            os = stats.os.ifBlank { device.os },
+                            port = if (!viaRemote) discoveredPort else device.port,
+                            isHomeLan = true,
+                        ),
                     )
                     _uiState.update { it.copy(devices = merged) }
                 }
@@ -351,7 +383,7 @@ class HomeLanViewModel(application: Application) : AndroidViewModel(application)
                             activeBaseUrl = "",
                             viaRemote = !lanBooted,
                             stats = null,
-                            statusNote = "Desktop is ON ($via), but HomeLAN Suite isn't running on port ${device.port}",
+                            statusNote = "Desktop is ON ($via), but HomeLAN port ${device.port}/8095 didn't answer — start suite or allow Firewall on this PC",
                             lastCheckedMs = System.currentTimeMillis(),
                         )
                     } else {
