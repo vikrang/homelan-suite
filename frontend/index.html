@@ -530,14 +530,30 @@
     </nav>
   </div>
 
-  <!-- Persistent Bottom Audio Bar -->
+  <!-- Persistent Bottom Audio Bar (single shared audio engine) -->
+  <audio id="globalAudio" preload="metadata"></audio>
   <div id="audioBar" class="audio-bar hidden">
     <div class="audio-meta">
       <strong id="audioTitle">—</strong>
       <span id="audioSub" class="muted">—</span>
     </div>
-    <audio id="globalAudio" controls></audio>
-    <button id="btnCloseAudio" class="icon-btn" title="Close Player">✕</button>
+    <div class="audio-bar-controls">
+      <button id="btnBarPrev" class="mini-btn" title="Previous Track">⏮</button>
+      <button id="btnBarPlayPause" class="btn btn-primary btn-sm" title="Play / Pause">⏸</button>
+      <button id="btnBarStop" class="mini-btn" title="Stop">⏹</button>
+      <button id="btnBarNext" class="mini-btn" title="Next Track">⏭</button>
+    </div>
+    <div class="audio-bar-seek">
+      <span id="barTimeCur" class="audio-time">0:00</span>
+      <input id="barSeekSlider" type="range" min="0" max="100" value="0" step="0.1" aria-label="Seek" />
+      <span id="barTimeDur" class="audio-time">0:00</span>
+    </div>
+    <div class="audio-bar-vol">
+      <button id="btnBarMute" class="mini-btn" title="Mute / Unmute">🔊</button>
+      <input id="barVolSlider" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
+    </div>
+    <button id="btnExpandAudio" class="mini-btn" title="Open Full Player">⤢</button>
+    <button id="btnCloseAudio" class="icon-btn" title="Stop & Close Player">✕</button>
   </div>
 
   <!-- Upload / Transfer Progress Drawer -->

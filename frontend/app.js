@@ -28,6 +28,15 @@
     previewGallery: [],
     previewIndex: -1,
     editingTextTarget: null,
+    audioQueue: [],
+    audioIndex: -1,
+    audioRootId: "",
+    audioNodeId: "local",
+    audioLoop: "next", // "next" (auto-advance) | "one" (repeat track) | "off"
+    audioModalOpen: false,
+    audioMinimizing: false,
+    audioVolume: Number(localStorage.getItem("hl_audio_vol") ?? "100"),
+    audioMuted: false,
   };
 
   // ==================== Helpers ====================
@@ -801,6 +810,7 @@
     state.previewIndex = galleryList.findIndex((x) => x.rel_path === item.rel_path);
     state.editingTextTarget = null;
     state.activeComicNav = null;
+    state.audioModalOpen = false;
 
     const modal = $("#previewModal");
     const body = $("#previewBody");
@@ -835,51 +845,26 @@
           Streaming via HTTP Byte-Range • <a href="${esc(url)}" target="_blank">Open raw stream (VLC / Infuse)</a>
         </div>`;
     } else if (item.category === "audio") {
-      // Stop background bar so only ONE audio player plays at a time (prevents duplicate audio when pausing)
-      const bgAudio = $("#globalAudio");
-      if (bgAudio) {
-        bgAudio.pause();
-        bgAudio.removeAttribute("src");
-        bgAudio.load();
+      // Build full audio track playlist from current gallery/folder so Prev & Next always work
+      const audioOnly = (galleryList.length ? galleryList : state.items).filter(
+        (x) => !x.is_dir && x.category === "audio"
+      );
+      const queue = audioOnly.length ? audioOnly : [item];
+      let idx = queue.findIndex((x) => x.rel_path === item.rel_path);
+      if (idx < 0) {
+        queue.unshift(item);
+        idx = 0;
       }
+      state.audioQueue = queue;
+      state.audioIndex = idx;
+      state.audioRootId = state.activeRootId;
+      state.audioNodeId = state.activeNodeId;
+      state.audioModalOpen = true;
+      $("#btnPreviewPrev").classList.toggle("hidden", queue.length <= 1);
+      $("#btnPreviewNext").classList.toggle("hidden", queue.length <= 1);
       $("#audioBar")?.classList.add("hidden");
-      body.innerHTML = `
-        <div style="text-align:center; padding:24px; max-width:560px; margin:0 auto;">
-          <div style="font-size:3.2rem; margin-bottom:10px;">🎵</div>
-          <h3 style="margin:0 0 6px;">${esc(item.name)}</h3>
-          <div class="muted" style="margin-bottom:14px;">${formatBytes(item.size)}</div>
-          <audio id="previewAudio" controls autoplay src="${esc(url)}" style="width:min(520px, 85vw);"></audio>
-          <div class="card-actions" style="justify-content:center; margin-top:14px;">
-            <button type="button" id="btnAudioTogglePlay" class="btn btn-primary btn-sm">⏸ Pause</button>
-            <button type="button" id="btnAudioMinimize" class="btn btn-ghost btn-sm">Minimize to Bottom Bar</button>
-          </div>
-        </div>`;
-      const pa = $("#previewAudio");
-      const toggleBtn = $("#btnAudioTogglePlay");
-      if (pa && toggleBtn) {
-        const syncBtn = () => {
-          toggleBtn.textContent = pa.paused ? "▶ Play" : "⏸ Pause";
-        };
-        pa.addEventListener("play", syncBtn);
-        pa.addEventListener("pause", syncBtn);
-        pa.addEventListener("ended", syncBtn);
-        toggleBtn.addEventListener("click", () => {
-          if (pa.paused) pa.play().catch(() => {});
-          else pa.pause();
-        });
-        syncBtn();
-      }
-      $("#btnAudioMinimize")?.addEventListener("click", () => {
-        const resumeTime = pa ? pa.currentTime : 0;
-        const wasPlaying = pa ? !pa.paused : true;
-        if (pa) {
-          pa.pause();
-          pa.removeAttribute("src");
-          pa.load();
-        }
-        closeModal("previewModal");
-        playInAudioBar(item, resumeTime, wasPlaying);
-      });
+      renderAudioModalPlayer();
+      loadAudioTrack(idx, true);
     } else if (item.category === "pdf") {
       body.innerHTML = `<iframe src="${esc(url)}"></iframe>`;
     } else if (item.category === "comic") {
@@ -1114,24 +1099,279 @@
     }
   }
 
-  function playInAudioBar(item, startTime = 0, autoPlay = true) {
-    const bar = $("#audioBar");
+  // ==================== Unified MP3 / Audio Player ====================
+  function formatAudioTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(rem)}` : `${mins}:${pad(rem)}`;
+  }
+
+  function audioStreamUrlFor(nodeId, rootId, relPath, download = false) {
+    const base = nodeId === "local" ? "/api" : `/api/peer/${encodeURIComponent(nodeId)}`;
+    const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
+    if (download) params.set("download", "true");
+    return `${base}/files/stream?${params.toString()}`;
+  }
+
+  function currentAudioTrack() {
+    return state.audioQueue[state.audioIndex] || null;
+  }
+
+  function syncAudioUI() {
     const audio = $("#globalAudio");
-    $("#audioTitle").textContent = item.name;
-    $("#audioSub").textContent = formatBytes(item.size);
-    audio.src = directStreamUrl(state.activeRootId, item.rel_path, false);
-    bar.classList.remove("hidden");
-    const begin = () => {
-      if (startTime > 0 && Number.isFinite(startTime)) {
-        try { audio.currentTime = startTime; } catch (_) {}
-      }
-      if (autoPlay) audio.play().catch(() => {});
-    };
-    if (startTime > 0) {
-      audio.addEventListener("loadedmetadata", begin, { once: true });
-    } else {
-      begin();
+    if (!audio) return;
+    const track = currentAudioTrack();
+    const isPlaying = !audio.paused && !audio.ended && !!audio.getAttribute("src");
+    const cur = audio.currentTime || 0;
+    const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+    const pct = dur > 0 ? (cur / dur) * 100 : 0;
+    const volPct = Math.round((audio.muted ? 0 : audio.volume) * 100);
+    const volIcon = audio.muted || volPct === 0 ? "🔇" : volPct < 50 ? "🔉" : "🔊";
+    const loopLabels = { next: "🔁 Auto-Next", one: "🔂 Loop Track", off: "➡ Loop Off" };
+    const trackCountText = state.audioQueue.length > 1
+      ? `Track ${state.audioIndex + 1} of ${state.audioQueue.length}`
+      : "1 Track";
+
+    // Sync Bottom Audio Bar
+    if (track) {
+      $("#audioTitle").textContent = track.name;
+      $("#audioSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
     }
+    const barPlay = $("#btnBarPlayPause");
+    if (barPlay) barPlay.textContent = isPlaying ? "⏸" : "▶";
+    const barCur = $("#barTimeCur");
+    const barDur = $("#barTimeDur");
+    const barSeek = $("#barSeekSlider");
+    if (barCur) barCur.textContent = formatAudioTime(cur);
+    if (barDur) barDur.textContent = formatAudioTime(dur);
+    if (barSeek && document.activeElement !== barSeek) barSeek.value = String(pct);
+    const barMute = $("#btnBarMute");
+    const barVol = $("#barVolSlider");
+    if (barMute) barMute.textContent = volIcon;
+    if (barVol && document.activeElement !== barVol) barVol.value = String(volPct);
+
+    // Sync Modal Player (if open)
+    if (state.audioModalOpen && $("#mp3PlayerBox")) {
+      if (track) {
+        $("#previewTitle").textContent = track.name;
+        $("#previewMeta").textContent = `${formatBytes(track.size)} • AUDIO • ${trackCountText}`;
+        $("#btnPreviewDownload").href = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, true);
+        $("#mp3TrackTitle").textContent = track.name;
+        $("#mp3TrackSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
+      }
+      const mPlay = $("#btnMp3PlayPause");
+      if (mPlay) mPlay.textContent = isPlaying ? "⏸ Pause" : "▶ Play";
+      const mCur = $("#mp3TimeCur");
+      const mDur = $("#mp3TimeDur");
+      const mSeek = $("#mp3SeekSlider");
+      if (mCur) mCur.textContent = formatAudioTime(cur);
+      if (mDur) mDur.textContent = formatAudioTime(dur);
+      if (mSeek && document.activeElement !== mSeek) mSeek.value = String(pct);
+      const mMute = $("#btnMp3Mute");
+      const mVol = $("#mp3VolSlider");
+      const mVolPct = $("#mp3VolPct");
+      if (mMute) mMute.textContent = volIcon;
+      if (mVol && document.activeElement !== mVol) mVol.value = String(volPct);
+      if (mVolPct) mVolPct.textContent = `${volPct}%`;
+      const mLoop = $("#btnMp3Loop");
+      if (mLoop) mLoop.textContent = loopLabels[state.audioLoop] || loopLabels.next;
+
+      const qHost = $("#mp3QueueList");
+      if (qHost) {
+        qHost.querySelectorAll(".mp3-queue-item").forEach((btn) => {
+          btn.classList.toggle("active", Number(btn.dataset.trackIdx) === state.audioIndex);
+        });
+      }
+    }
+  }
+
+  function loadAudioTrack(index, autoPlay = true) {
+    if (!state.audioQueue.length) return;
+    const len = state.audioQueue.length;
+    state.audioIndex = ((index % len) + len) % len;
+    const track = state.audioQueue[state.audioIndex];
+    const audio = $("#globalAudio");
+    if (!audio || !track) return;
+
+    audio.volume = Math.max(0, Math.min(1, state.audioVolume / 100));
+    audio.muted = !!state.audioMuted;
+    audio.src = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, false);
+    audio.currentTime = 0;
+
+    if (autoPlay) {
+      audio.play().catch(() => {});
+    }
+    syncAudioUI();
+  }
+
+  function audioTogglePlay() {
+    const audio = $("#globalAudio");
+    if (!audio) return;
+    if (!audio.getAttribute("src") && state.audioQueue.length) {
+      loadAudioTrack(Math.max(0, state.audioIndex), true);
+      return;
+    }
+    if (audio.paused || audio.ended) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+    syncAudioUI();
+  }
+
+  function audioStop(clearSrc = false) {
+    const audio = $("#globalAudio");
+    if (!audio) return;
+    audio.pause();
+    try { audio.currentTime = 0; } catch (_) {}
+    if (clearSrc) {
+      audio.removeAttribute("src");
+      audio.load();
+    }
+    syncAudioUI();
+  }
+
+  function audioPrevTrack() {
+    const audio = $("#globalAudio");
+    if (!state.audioQueue.length) return;
+    if (state.audioQueue.length === 1) {
+      if (audio) {
+        try { audio.currentTime = 0; } catch (_) {}
+        audio.play().catch(() => {});
+      }
+      syncAudioUI();
+      return;
+    }
+    loadAudioTrack(state.audioIndex - 1, true);
+  }
+
+  function audioNextTrack() {
+    if (!state.audioQueue.length) return;
+    if (state.audioQueue.length === 1) {
+      const audio = $("#globalAudio");
+      if (audio) {
+        try { audio.currentTime = 0; } catch (_) {}
+        audio.play().catch(() => {});
+      }
+      syncAudioUI();
+      return;
+    }
+    loadAudioTrack(state.audioIndex + 1, true);
+  }
+
+  function audioSetVolume(valPct) {
+    const audio = $("#globalAudio");
+    const clamped = Math.max(0, Math.min(100, Number(valPct) || 0));
+    state.audioVolume = clamped;
+    state.audioMuted = clamped === 0;
+    localStorage.setItem("hl_audio_vol", String(clamped));
+    if (audio) {
+      audio.volume = clamped / 100;
+      audio.muted = state.audioMuted;
+    }
+    syncAudioUI();
+  }
+
+  function audioToggleMute() {
+    const audio = $("#globalAudio");
+    state.audioMuted = !state.audioMuted;
+    if (!state.audioMuted && state.audioVolume === 0) {
+      state.audioVolume = 70;
+      localStorage.setItem("hl_audio_vol", "70");
+    }
+    if (audio) {
+      audio.volume = state.audioVolume / 100;
+      audio.muted = state.audioMuted;
+    }
+    syncAudioUI();
+  }
+
+  function audioSeekPercent(pct) {
+    const audio = $("#globalAudio");
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    audio.currentTime = (Math.max(0, Math.min(100, Number(pct) || 0)) / 100) * audio.duration;
+    syncAudioUI();
+  }
+
+  function renderAudioModalPlayer() {
+    const body = $("#previewBody");
+    const track = currentAudioTrack();
+    if (!body || !track) return;
+
+    const queueHtml = state.audioQueue.length > 1
+      ? `<div class="mp3-queue" id="mp3QueueList">
+          ${state.audioQueue.map((t, i) => `
+            <button type="button" class="mp3-queue-item ${i === state.audioIndex ? "active" : ""}" data-track-idx="${i}">
+              <span class="mp3-queue-name">${i + 1}. ${esc(t.name)}</span>
+              <span class="muted">${formatBytes(t.size)}</span>
+            </button>`).join("")}
+        </div>`
+      : "";
+
+    body.innerHTML = `
+      <div id="mp3PlayerBox" class="mp3-player">
+        <div class="mp3-header">
+          <div class="mp3-disc">🎵</div>
+          <h3 id="mp3TrackTitle" class="mp3-title">${esc(track.name)}</h3>
+          <div id="mp3TrackSub" class="muted"></div>
+        </div>
+
+        <div class="mp3-seek-row">
+          <span id="mp3TimeCur" class="audio-time">0:00</span>
+          <input id="mp3SeekSlider" type="range" min="0" max="100" value="0" step="0.1" aria-label="Seek Track" />
+          <span id="mp3TimeDur" class="audio-time">0:00</span>
+        </div>
+
+        <div class="mp3-transport">
+          <button type="button" id="btnMp3Prev" class="btn btn-ghost btn-sm" title="Previous Track">⏮ Prev</button>
+          <button type="button" id="btnMp3PlayPause" class="btn btn-primary" title="Play / Pause">⏸ Pause</button>
+          <button type="button" id="btnMp3Stop" class="btn btn-ghost btn-sm" title="Stop">⏹ Stop</button>
+          <button type="button" id="btnMp3Next" class="btn btn-ghost btn-sm" title="Next Track">Next ⏭</button>
+        </div>
+
+        <div class="mp3-vol-row">
+          <button type="button" id="btnMp3Mute" class="mini-btn" title="Mute / Unmute">🔊</button>
+          <input id="mp3VolSlider" type="range" min="0" max="100" value="${state.audioVolume}" step="1" aria-label="Volume" />
+          <span id="mp3VolPct" class="mp3-vol-pct">${state.audioVolume}%</span>
+        </div>
+
+        <div class="card-actions" style="justify-content:center;">
+          <button type="button" id="btnMp3Loop" class="btn btn-ghost btn-sm">🔁 Auto-Next</button>
+          <button type="button" id="btnAudioMinimize" class="btn btn-ghost btn-sm">Minimize to Bottom Bar</button>
+        </div>
+
+        ${queueHtml}
+      </div>`;
+
+    $("#btnMp3Prev").addEventListener("click", () => audioPrevTrack());
+    $("#btnMp3PlayPause").addEventListener("click", () => audioTogglePlay());
+    $("#btnMp3Stop").addEventListener("click", () => audioStop(false));
+    $("#btnMp3Next").addEventListener("click", () => audioNextTrack());
+    $("#btnMp3Mute").addEventListener("click", () => audioToggleMute());
+    $("#mp3VolSlider").addEventListener("input", (e) => audioSetVolume(e.target.value));
+    $("#mp3SeekSlider").addEventListener("input", (e) => audioSeekPercent(e.target.value));
+    $("#btnMp3Loop").addEventListener("click", () => {
+      const order = ["next", "one", "off"];
+      state.audioLoop = order[(order.indexOf(state.audioLoop) + 1) % order.length];
+      syncAudioUI();
+    });
+    $("#btnAudioMinimize").addEventListener("click", () => {
+      state.audioMinimizing = true;
+      state.audioModalOpen = false;
+      closeModal("previewModal");
+      state.audioMinimizing = false;
+      $("#audioBar")?.classList.remove("hidden");
+      syncAudioUI();
+    });
+    body.querySelectorAll(".mp3-queue-item").forEach((btn) => {
+      btn.addEventListener("click", () => loadAudioTrack(Number(btn.dataset.trackIdx), true));
+    });
+
+    syncAudioUI();
   }
 
   // ==================== File Uploads (High-Speed Streaming XHR) ====================
@@ -1198,6 +1438,11 @@
     if (!m) return;
     m.classList.add("hidden");
     if (id === "previewModal") {
+      if (state.audioModalOpen && !state.audioMinimizing) {
+        audioStop(true);
+        $("#audioBar")?.classList.add("hidden");
+      }
+      state.audioModalOpen = false;
       const pBody = $("#previewBody");
       pBody.querySelectorAll("audio, video").forEach((el) => {
         try {
@@ -3028,11 +3273,13 @@
       el.addEventListener("click", () => closeModal(el.dataset.close));
     });
     $("#btnPreviewPrev").addEventListener("click", () => {
+      if (state.audioModalOpen) { audioPrevTrack(); return; }
       if (state.previewGallery.length < 2) return;
       const nextIdx = (state.previewIndex - 1 + state.previewGallery.length) % state.previewGallery.length;
       openPreview(state.previewGallery[nextIdx], state.previewGallery);
     });
     $("#btnPreviewNext").addEventListener("click", () => {
+      if (state.audioModalOpen) { audioNextTrack(); return; }
       if (state.previewGallery.length < 2) return;
       const nextIdx = (state.previewIndex + 1) % state.previewGallery.length;
       openPreview(state.previewGallery[nextIdx], state.previewGallery);
@@ -3062,14 +3309,45 @@
         toast(err.message, "error");
       }
     });
-    $("#btnCloseAudio").addEventListener("click", () => {
-      const a = $("#globalAudio");
-      if (a) {
-        a.pause();
-        a.removeAttribute("src");
-        a.load();
-      }
-      $("#audioBar").classList.add("hidden");
+    // Persistent Audio Engine & Bottom Bar Controls
+    const gAudio = $("#globalAudio");
+    if (gAudio) {
+      gAudio.volume = Math.max(0, Math.min(1, state.audioVolume / 100));
+      ["timeupdate", "loadedmetadata", "durationchange", "play", "pause", "volumechange"].forEach((ev) => {
+        gAudio.addEventListener(ev, syncAudioUI);
+      });
+      gAudio.addEventListener("ended", () => {
+        if (state.audioLoop === "one") {
+          gAudio.currentTime = 0;
+          gAudio.play().catch(() => {});
+        } else if (state.audioLoop === "next" && state.audioQueue.length > 1) {
+          audioNextTrack();
+        } else {
+          syncAudioUI();
+        }
+      });
+    }
+    $("#btnBarPrev")?.addEventListener("click", () => audioPrevTrack());
+    $("#btnBarPlayPause")?.addEventListener("click", () => audioTogglePlay());
+    $("#btnBarStop")?.addEventListener("click", () => audioStop(false));
+    $("#btnBarNext")?.addEventListener("click", () => audioNextTrack());
+    $("#btnBarMute")?.addEventListener("click", () => audioToggleMute());
+    $("#barVolSlider")?.addEventListener("input", (e) => audioSetVolume(e.target.value));
+    $("#barSeekSlider")?.addEventListener("input", (e) => audioSeekPercent(e.target.value));
+    $("#btnExpandAudio")?.addEventListener("click", () => {
+      if (!currentAudioTrack()) return;
+      state.audioModalOpen = true;
+      $("#audioBar")?.classList.add("hidden");
+      $("#previewModal")?.classList.remove("hidden");
+      $("#btnPreviewPrev")?.classList.toggle("hidden", state.audioQueue.length <= 1);
+      $("#btnPreviewNext")?.classList.toggle("hidden", state.audioQueue.length <= 1);
+      $("#btnPreviewSaveText")?.classList.add("hidden");
+      $("#btnPreviewRunPy")?.classList.add("hidden");
+      renderAudioModalPlayer();
+    });
+    $("#btnCloseAudio")?.addEventListener("click", () => {
+      audioStop(true);
+      $("#audioBar")?.classList.add("hidden");
     });
 
     document.addEventListener("keydown", (e) => {
@@ -3082,6 +3360,11 @@
         else if (e.key === "ArrowRight") { e.preventDefault(); navigateHistory(1); }
         else if (e.key === "ArrowUp") { e.preventDefault(); navigateUp(); }
       } else if (!$("#previewModal").classList.contains("hidden")) {
+        if (state.audioModalOpen && !e.target.closest("input, textarea, select")) {
+          if (e.key === " ") { e.preventDefault(); audioTogglePlay(); return; }
+          if (e.key === "ArrowLeft") { e.preventDefault(); audioPrevTrack(); return; }
+          if (e.key === "ArrowRight") { e.preventDefault(); audioNextTrack(); return; }
+        }
         if (state.activeComicNav) {
           if (e.key === "ArrowLeft") { e.preventDefault(); state.activeComicNav(-1); return; }
           if (e.key === "ArrowRight") { e.preventDefault(); state.activeComicNav(1); return; }
