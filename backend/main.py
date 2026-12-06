@@ -835,6 +835,10 @@ def api_download_script(script_name: str):
         "windows-start": (BASE_DIR / "start-windows.bat", "start-windows.bat"),
         "linux-start": (BASE_DIR / "start-linux.sh", "start-linux.sh"),
         "router-guide": (BASE_DIR / "docs" / "ROUTER-AND-NETWORK-GUIDE.md", "ROUTER-AND-NETWORK-GUIDE.md"),
+        "user-manual": (BASE_DIR / "docs" / "USER-MANUAL.md", "HomeLAN-User-Manual.md"),
+        "clone-all-windows": (BASE_DIR / "scripts" / "clone-all-windows.ps1", "clone-all-windows.ps1"),
+        "clone-all-linux": (BASE_DIR / "scripts" / "clone-all-linux.sh", "clone-all-linux.sh"),
+        "sync-github": (BASE_DIR / "scripts" / "sync-projects-to-github.ps1", "sync-projects-to-github.ps1"),
     }
     if script_name not in allowed:
         raise HTTPException(status_code=404, detail="Unknown setup file")
@@ -842,6 +846,14 @@ def api_download_script(script_name: str):
     if not fp.exists():
         raise HTTPException(status_code=404, detail=f"File missing: {fname}")
     return FileResponse(path=str(fp), filename=fname)
+
+
+@app.get("/api/setup/manual")
+def api_setup_manual() -> dict[str, Any]:
+    fp = BASE_DIR / "docs" / "USER-MANUAL.md"
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail="User manual not found")
+    return {"title": "HomeLAN Suite — Complete User Manual", "markdown": fp.read_text(encoding="utf-8")}
 
 
 @app.get("/manifest.webmanifest")

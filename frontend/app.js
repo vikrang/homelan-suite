@@ -2267,6 +2267,94 @@
     }
   }
 
+  function renderSimpleMarkdown(md) {
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    let html = "";
+    let inCode = false;
+    let codeBuf = [];
+    let inList = false;
+
+    const inlineFmt = (s) => esc(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+    const closeList = () => {
+      if (inList) { html += "</ul>"; inList = false; }
+    };
+
+    for (const raw of lines) {
+      if (raw.trim().startsWith("```")) {
+        closeList();
+        if (!inCode) {
+          inCode = true;
+          codeBuf = [];
+        } else {
+          html += `<pre class="terminal-output" style="margin:8px 0 12px;">${esc(codeBuf.join("\n"))}</pre>`;
+          inCode = false;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(raw);
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        closeList();
+        continue;
+      }
+      if (trimmed === "---") {
+        closeList();
+        html += `<hr style="border:none; border-top:1px solid var(--border); margin:16px 0;" />`;
+      } else if (trimmed.startsWith("### ")) {
+        closeList();
+        html += `<h3>${inlineFmt(trimmed.slice(4))}</h3>`;
+      } else if (trimmed.startsWith("## ")) {
+        closeList();
+        html += `<h2 style="margin-top:20px;">${inlineFmt(trimmed.slice(3))}</h2>`;
+      } else if (trimmed.startsWith("# ")) {
+        closeList();
+        html += `<h1 style="margin-top:0;">${inlineFmt(trimmed.slice(2))}</h1>`;
+      } else if (/^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed)) {
+        if (!inList) { html += `<ul style="padding-left:20px; margin:6px 0 12px;">`; inList = true; }
+        html += `<li style="margin:4px 0;">${inlineFmt(trimmed.replace(/^([-*]|\d+\.)\s+/, ""))}</li>`;
+      } else {
+        closeList();
+        html += `<p style="margin:6px 0 10px;">${inlineFmt(trimmed)}</p>`;
+      }
+    }
+    closeList();
+    return html;
+  }
+
+  async function openUserManualModal() {
+    state.activeComicNav = null;
+    state.runPyTarget = null;
+    state.editingTextTarget = null;
+    $("#previewTitle").textContent = "HomeLAN Suite — Complete User Manual";
+    $("#previewMeta").textContent = "Reference Guide · Windows, Linux, Android, iPad, Cloud & GitHub Sync";
+    $("#btnPreviewPrev").classList.add("hidden");
+    $("#btnPreviewNext").classList.add("hidden");
+    $("#btnPreviewRunPy").classList.add("hidden");
+    $("#btnPreviewSaveText").classList.add("hidden");
+    $("#btnPreviewDownload").href = `${apiBase("local")}/setup/download/user-manual`;
+    $("#btnPreviewDownload").setAttribute("download", "HomeLAN-User-Manual.md");
+    $("#previewBody").innerHTML = `<div class="muted">Loading User Manual…</div>`;
+    $("#previewModal").classList.remove("hidden");
+    try {
+      const data = await apiFetch("/setup/manual", {}, "local");
+      $("#previewBody").innerHTML = `
+        <div class="reader-shell">
+          <div class="doc-reader-page">
+            <div class="doc-reader-inner">${renderSimpleMarkdown(data.markdown)}</div>
+          </div>
+        </div>`;
+    } catch (err) {
+      $("#previewBody").innerHTML = `<div class="empty-state">⚠️ ${esc(err.message)}</div>`;
+    }
+  }
+
   // ==================== Install & Setup Hub ====================
   async function loadSetupView() {
     const savedPin = sessionStorage.getItem("hl_pin") || "";
@@ -2358,6 +2446,16 @@
     $("#btnThemeToggle").addEventListener("click", () => {
       const curr = document.documentElement.getAttribute("data-theme") || "light";
       applyTheme(curr === "light" ? "dark" : "light");
+    });
+    $("#btnOpenManual").addEventListener("click", openUserManualModal);
+    $("#btnSetupReadManual").addEventListener("click", openUserManualModal);
+    $("#btnCopyWinCloneCmd").addEventListener("click", async () => {
+      const cmd = "powershell -ExecutionPolicy Bypass -File .\\clone-all-windows.ps1";
+      try { await navigator.clipboard.writeText(cmd); toast("Copied Windows clone command!", "success"); } catch { toast(cmd, "info"); }
+    });
+    $("#btnCopyLinCloneCmd").addEventListener("click", async () => {
+      const cmd = "chmod +x clone-all-linux.sh && ./clone-all-linux.sh";
+      try { await navigator.clipboard.writeText(cmd); toast("Copied Linux clone command!", "success"); } catch { toast(cmd, "info"); }
     });
     $("#btnSettings").addEventListener("click", openSettingsModal);
     $("#btnRefreshDevices").addEventListener("click", loadDevices);

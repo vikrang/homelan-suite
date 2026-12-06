@@ -64,6 +64,7 @@
 
       <div class="topbar-right">
         <div class="sys-mini" id="sysStatsBadge" title="Local CPU / RAM">--</div>
+        <button id="btnOpenManual" class="icon-btn" title="User Manual & Help" aria-label="User Manual">?</button>
         <button id="btnThemeToggle" class="icon-btn" title="Switch Light / Dark Theme" aria-label="Toggle Theme">
           <svg id="themeIconSun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
@@ -401,9 +402,13 @@
           <div class="section-header">
             <div>
               <h2>Install &amp; Setup Hub (Windows, Linux &amp; Android / iPad)</h2>
-              <p class="muted">Deploy HomeLAN Suite to guest PCs, enable auto-start on boot, or install the Android / iPad app right from here.</p>
+              <p class="muted">Deploy HomeLAN Suite to guest PCs, enable auto-start on boot, sync all GitHub projects, or install the Android / iPad app.</p>
             </div>
-            <button id="btnRefreshSetup" class="btn btn-ghost">↻ Refresh Status</button>
+            <div class="action-group">
+              <button id="btnSetupReadManual" class="btn btn-primary">Read User Manual</button>
+              <a class="btn btn-ghost" href="/api/setup/download/user-manual" download="HomeLAN-User-Manual.md">⬇ Download Manual</a>
+              <button id="btnRefreshSetup" class="btn btn-ghost">↻ Refresh</button>
+            </div>
           </div>
 
           <div class="panel-card">
@@ -479,6 +484,28 @@
                 <a href="https://play.google.com/store/apps/details?id=co.uk.mrwebb.wakeonlan" target="_blank" rel="noopener">Wake On Lan (Android)</a> /
                 <a href="https://apps.apple.com/app/mocha-wol/id422625778" target="_blank" rel="noopener">Mocha WOL (iPad)</a>
               </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header-row">
+              <h3>GitHub Multi-Project Sync (All 53 Private Repos — vikrang)</h3>
+              <span class="badge badge-online">Windows &amp; Linux</span>
+            </div>
+            <p class="muted" style="margin:0;">
+              Download the 1-click clone/pull script onto Desktop 2 or any laptop to import or update all 53 private GitHub projects into one workspace folder (for Antigravity or VS Code).
+            </p>
+            <div class="card-actions">
+              <a class="btn btn-primary btn-sm" href="/api/setup/download/clone-all-windows" download="clone-all-windows.ps1">⬇ clone-all-windows.ps1</a>
+              <a class="btn btn-primary btn-sm" href="/api/setup/download/clone-all-linux" download="clone-all-linux.sh">⬇ clone-all-linux.sh</a>
+              <a class="btn btn-ghost btn-sm" href="/api/setup/download/sync-github" download="sync-projects-to-github.ps1">⬇ sync-projects-to-github.ps1</a>
+              <button id="btnCopyWinCloneCmd" class="btn btn-ghost btn-sm">Copy Windows Cmd</button>
+              <button id="btnCopyLinCloneCmd" class="btn btn-ghost btn-sm">Copy Linux Cmd</button>
+            </div>
+            <div class="info-box">
+              <strong>On Desktop 2 / Windows Laptop:</strong> <code>powershell -ExecutionPolicy Bypass -File .\clone-all-windows.ps1</code><br/>
+              <strong>On Linux Laptop / Desktop:</strong> <code>chmod +x clone-all-linux.sh &amp;&amp; ./clone-all-linux.sh</code><br/>
+              <span class="muted">Sign in once with <code>gh auth login</code> (or Git Credential Manager) so private repos under <code>vikrang</code> clone smoothly. Re-run anytime to <code>git pull</code> all repos.</span>
             </div>
           </div>
 
