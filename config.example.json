@@ -1,0 +1,10 @@
+{
+  "node_name": "",
+  "port": 8095,
+  "discovery_port": 8091,
+  "power_pin": "1234",
+  "jellyfin_url": "",
+  "allow_hidden_files": false,
+  "shared_roots": [],
+  "known_devices": []
+}

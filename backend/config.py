@@ -1,0 +1,428 @@
+from __future__ import annotations
+
+import json
+import os
+import platform
+import socket
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+STATE_FILE = DATA_DIR / "state.json"
+
+_lock = threading.RLock()
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def get_primary_network_info() -> dict[str, Any]:
+    """Detect primary LAN IPv4, MAC address, and subnet broadcast address."""
+    primary_ip = "127.0.0.1"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            primary_ip = s.getsockname()[0]
+    except OSError:
+        try:
+            primary_ip = socket.gethostbyname(socket.gethostname())
+        except OSError:
+            primary_ip = "127.0.0.1"
+
+    mac_addr = ""
+    broadcast_addr = "255.255.255.255"
+    iface_name = ""
+
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+
+    af_link = getattr(psutil, "AF_LINK", -1)
+    for name, addr_list in addrs.items():
+        if name in stats and not stats[name].isup:
+            continue
+        ipv4 = None
+        mac = None
+        bcast = None
+        for a in addr_list:
+            if a.family == socket.AF_INET and not a.address.startswith("127."):
+                if ipv4 is None or a.address == primary_ip:
+                    ipv4 = a.address
+                    bcast = a.broadcast
+            elif a.family == af_link and a.address:
+                cleaned = a.address.replace("-", ":").upper()
+                if cleaned != "00:00:00:00:00:00" and len(cleaned) == 17:
+                    mac = cleaned
+        if ipv4 == primary_ip and mac:
+            mac_addr = mac
+            iface_name = name
+            if bcast:
+                broadcast_addr = bcast
+            break
+
+    # Fallback if primary_ip wasn't matched directly
+    if not mac_addr:
+        node_mac = uuid.getnode()
+        mac_addr = ":".join(f"{(node_mac >> ele) & 0xFF:02X}" for ele in range(40, -1, -8))
+
+    return {
+        "ip": primary_ip,
+        "mac": mac_addr,
+        "broadcast": broadcast_addr,
+        "interface": iface_name,
+    }
+
+
+def get_all_broadcast_addresses() -> list[str]:
+    """Return all active IPv4 subnet broadcast addresses plus global 255.255.255.255."""
+    bcasts: set[str] = {"255.255.255.255"}
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+    for name, addr_list in addrs.items():
+        if name in stats and not stats[name].isup:
+            continue
+        for a in addr_list:
+            if a.family == socket.AF_INET and not a.address.startswith("127."):
+                if a.broadcast:
+                    bcasts.add(a.broadcast)
+                elif a.netmask:
+                    try:
+                        ip_parts = [int(p) for p in a.address.split(".")]
+                        mask_parts = [int(p) for p in a.netmask.split(".")]
+                        calc = ".".join(str(ip_parts[i] | (255 ^ mask_parts[i])) for i in range(4))
+                        bcasts.add(calc)
+                    except ValueError:
+                        pass
+    return sorted(bcasts)
+
+
+def _default_state() -> dict[str, Any]:
+    net = get_primary_network_info()
+    return {
+        "node_id": str(uuid.uuid4())[:12],
+        "node_name": socket.gethostname(),
+        "os": platform.system(),
+        "os_version": platform.release(),
+        "port": int(os.environ.get("HOMELAN_PORT", "8095")),
+        "discovery_port": int(os.environ.get("HOMELAN_DISCOVERY_PORT", "8091")),
+        "power_pin": os.environ.get("HOMELAN_PIN", "1234"),
+        "jellyfin_url": "",
+        "allow_hidden_files": False,
+        "mac": net["mac"],
+        "ip": net["ip"],
+        "pinned_shares": [],  # [{"id": "...", "name": "...", "path": "..."}]
+        "android_devices": [],  # [{"id": "android_...", "name": "...", "mode": "ftp|adb", ...}]
+        "cloud_drives": [],  # [{"id": "cloud_...", "name": "...", "provider": "gdrive|onedrive|mega|yandex|dropbox|webdav|...", "mode": "local|webdav|rclone", ...}]
+        "known_devices": [],  # [{"id": "...", "name": "...", "ip": "...", "mac": "...", "port": 8095, "os": "...", "is_homelan": true, "last_seen": "..."}]
+    }
+
+
+class StateManager:
+    def __init__(self, path: Path = STATE_FILE):
+        self.path = path
+        self.state: dict[str, Any] = {}
+        self.load()
+
+    def load(self) -> None:
+        with _lock:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            defaults = _default_state()
+            if self.path.exists():
+                try:
+                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                    defaults.update(loaded)
+                except (json.JSONDecodeError, OSError):
+                    pass
+
+            # Refresh dynamic host network properties on boot
+            net = get_primary_network_info()
+            defaults["ip"] = net["ip"]
+            if net["mac"]:
+                defaults["mac"] = net["mac"]
+            defaults["os"] = platform.system()
+            defaults["os_version"] = platform.release()
+            if not defaults.get("node_name"):
+                defaults["node_name"] = socket.gethostname()
+            if not defaults.get("node_id"):
+                defaults["node_id"] = str(uuid.uuid4())[:12]
+
+            self.state = defaults
+            self.save()
+
+    def save(self) -> None:
+        with _lock:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.state, indent=2), encoding="utf-8")
+            tmp.replace(self.path)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        with _lock:
+            return self.state.get(key, default)
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        allowed = {"node_name", "power_pin", "jellyfin_url", "allow_hidden_files"}
+        with _lock:
+            for k, v in updates.items():
+                if k in allowed and v is not None:
+                    self.state[k] = v
+            self.save()
+            return self.public_settings()
+
+    def public_settings(self) -> dict[str, Any]:
+        with _lock:
+            return {
+                "node_id": self.state["node_id"],
+                "node_name": self.state["node_name"],
+                "os": self.state["os"],
+                "os_version": self.state["os_version"],
+                "ip": self.state["ip"],
+                "mac": self.state["mac"],
+                "port": self.state["port"],
+                "discovery_port": self.state["discovery_port"],
+                "jellyfin_url": self.state.get("jellyfin_url", ""),
+                "allow_hidden_files": bool(self.state.get("allow_hidden_files", False)),
+                "has_custom_pin": self.state.get("power_pin", "1234") != "1234",
+            }
+
+    def verify_pin(self, pin: str) -> bool:
+        with _lock:
+            return str(pin).strip() == str(self.state.get("power_pin", "1234")).strip()
+
+    # --- Pinned Shares ---
+    def list_pinned_shares(self) -> list[dict[str, Any]]:
+        with _lock:
+            return list(self.state.get("pinned_shares", []))
+
+    def add_pinned_share(self, name: str, path: str) -> dict[str, Any]:
+        resolved = str(Path(path).expanduser().resolve())
+        if not os.path.isdir(resolved):
+            raise ValueError(f"Directory does not exist: {resolved}")
+        with _lock:
+            shares = self.state.setdefault("pinned_shares", [])
+            for existing in shares:
+                if os.path.normcase(existing["path"]) == os.path.normcase(resolved):
+                    existing["name"] = name.strip() or existing["name"]
+                    self.save()
+                    return existing
+            item = {
+                "id": f"pin_{uuid.uuid4().hex[:8]}",
+                "name": name.strip() or Path(resolved).name or resolved,
+                "path": resolved,
+                "added_at": _utc_now(),
+            }
+            shares.append(item)
+            self.save()
+            return item
+
+    def remove_pinned_share(self, share_id: str) -> bool:
+        with _lock:
+            shares = self.state.get("pinned_shares", [])
+            before = len(shares)
+            self.state["pinned_shares"] = [s for s in shares if s["id"] != share_id]
+            if len(self.state["pinned_shares"]) != before:
+                self.save()
+                return True
+            return False
+
+    # --- Paired Android Devices (FTP / ADB) ---
+    def list_android_devices(self) -> list[dict[str, Any]]:
+        with _lock:
+            return [dict(a) for a in self.state.get("android_devices", [])]
+
+    def get_android_device(self, root_id: str) -> dict[str, Any] | None:
+        with _lock:
+            for a in self.state.get("android_devices", []):
+                if a.get("id") == root_id:
+                    return dict(a)
+        return None
+
+    def upsert_android_device(self, device: dict[str, Any]) -> dict[str, Any]:
+        with _lock:
+            items = self.state.setdefault("android_devices", [])
+            mode = device.get("mode", "ftp")
+            host = (device.get("host") or "").strip()
+            port = int(device.get("port") or (2121 if mode == "ftp" else 5555))
+            serial = (device.get("serial") or "").strip()
+
+            existing = None
+            for it in items:
+                if device.get("id") and it.get("id") == device["id"]:
+                    existing = it
+                    break
+                if mode == "ftp" and it.get("mode") == "ftp" and it.get("host") == host and int(it.get("port", 2121)) == port:
+                    existing = it
+                    break
+                if mode == "adb" and it.get("mode") == "adb" and serial and it.get("serial") == serial:
+                    existing = it
+                    break
+
+            if existing is None:
+                rec = {
+                    "id": f"android_{uuid.uuid4().hex[:8]}",
+                    "name": (device.get("name") or f"Android ({host or serial})").strip(),
+                    "mode": mode,
+                    "host": host,
+                    "port": port,
+                    "username": device.get("username", ""),
+                    "password": device.get("password", ""),
+                    "serial": serial,
+                    "root_path": device.get("root_path") or ("/sdcard" if mode == "adb" else "/"),
+                    "added_at": _utc_now(),
+                }
+                items.append(rec)
+                self.save()
+                return dict(rec)
+
+            for k in ("name", "host", "port", "username", "password", "serial", "root_path"):
+                if k in device and device[k] is not None:
+                    existing[k] = device[k]
+            self.save()
+            return dict(existing)
+
+    def remove_android_device(self, device_id: str) -> bool:
+        with _lock:
+            items = self.state.get("android_devices", [])
+            before = len(items)
+            self.state["android_devices"] = [a for a in items if a.get("id") != device_id]
+            if len(self.state["android_devices"]) != before:
+                self.save()
+                return True
+            return False
+
+    # --- Cloud Drives (Local Cloud Sync, WebDAV, rclone) ---
+    def list_cloud_drives(self) -> list[dict[str, Any]]:
+        with _lock:
+            return [dict(c) for c in self.state.get("cloud_drives", [])]
+
+    def get_cloud_drive(self, root_id: str) -> dict[str, Any] | None:
+        with _lock:
+            for c in self.state.get("cloud_drives", []):
+                if c.get("id") == root_id:
+                    return dict(c)
+        return None
+
+    def upsert_cloud_drive(self, drive: dict[str, Any]) -> dict[str, Any]:
+        with _lock:
+            items = self.state.setdefault("cloud_drives", [])
+            mode = drive.get("mode", "local")
+            provider = (drive.get("provider") or "cloud").lower()
+            target_key = (drive.get("path") or drive.get("url") or drive.get("remote") or "").strip()
+
+            existing = None
+            for it in items:
+                if drive.get("id") and it.get("id") == drive["id"]:
+                    existing = it
+                    break
+                it_key = (it.get("path") or it.get("url") or it.get("remote") or "").strip()
+                if it.get("mode") == mode and target_key and os.path.normcase(it_key) == os.path.normcase(target_key):
+                    existing = it
+                    break
+
+            if existing is None:
+                rec = {
+                    "id": f"cloud_{uuid.uuid4().hex[:8]}",
+                    "name": (drive.get("name") or provider.title()).strip(),
+                    "provider": provider,
+                    "mode": mode,  # local | webdav | rclone
+                    "path": drive.get("path", ""),
+                    "url": drive.get("url", ""),
+                    "remote": drive.get("remote", ""),
+                    "username": drive.get("username", ""),
+                    "password": drive.get("password", ""),
+                    "root_path": drive.get("root_path", "/"),
+                    "added_at": _utc_now(),
+                }
+                items.append(rec)
+                self.save()
+                return dict(rec)
+
+            for k in ("name", "provider", "path", "url", "remote", "username", "password", "root_path"):
+                if k in drive and drive[k] is not None:
+                    existing[k] = drive[k]
+            self.save()
+            return dict(existing)
+
+    def remove_cloud_drive(self, cloud_id: str) -> bool:
+        with _lock:
+            items = self.state.get("cloud_drives", [])
+            before = len(items)
+            self.state["cloud_drives"] = [c for c in items if c.get("id") != cloud_id]
+            if len(self.state["cloud_drives"]) != before:
+                self.save()
+                return True
+            return False
+
+    # --- Known Devices (Peers + Manual WOL targets) ---
+    def list_known_devices(self) -> list[dict[str, Any]]:
+        with _lock:
+            return [dict(d) for d in self.state.get("known_devices", [])]
+
+    def upsert_known_device(self, device: dict[str, Any]) -> dict[str, Any]:
+        mac = (device.get("mac") or "").replace("-", ":").upper().strip()
+        dev_id = device.get("id") or (mac.replace(":", "").lower() if mac else f"dev_{uuid.uuid4().hex[:8]}")
+
+        with _lock:
+            # Never store ourselves as a remote peer
+            if dev_id == self.state.get("node_id") or (mac and mac == self.state.get("mac")):
+                return {}
+
+            devices = self.state.setdefault("known_devices", [])
+            target = None
+            for d in devices:
+                if d.get("id") == dev_id or (mac and d.get("mac", "").upper() == mac):
+                    target = d
+                    break
+
+            if target is None:
+                target = {
+                    "id": dev_id,
+                    "name": device.get("name") or device.get("ip") or "Unknown Device",
+                    "ip": device.get("ip", ""),
+                    "mac": mac,
+                    "port": int(device.get("port") or 8090),
+                    "os": device.get("os", "Unknown"),
+                    "is_homelan": bool(device.get("is_homelan", False)),
+                    "last_seen": device.get("last_seen") or _utc_now(),
+                    "notes": device.get("notes", ""),
+                }
+                devices.append(target)
+            else:
+                if device.get("name"):
+                    target["name"] = device["name"]
+                if device.get("ip"):
+                    target["ip"] = device["ip"]
+                if mac:
+                    target["mac"] = mac
+                if device.get("port"):
+                    target["port"] = int(device["port"])
+                if device.get("os") and device["os"] != "Unknown":
+                    target["os"] = device["os"]
+                if "is_homelan" in device:
+                    target["is_homelan"] = bool(device["is_homelan"]) or bool(target.get("is_homelan"))
+                if device.get("last_seen"):
+                    target["last_seen"] = device["last_seen"]
+                if "notes" in device and device["notes"] is not None:
+                    target["notes"] = device["notes"]
+
+            self.save()
+            return dict(target)
+
+    def remove_known_device(self, device_id: str) -> bool:
+        with _lock:
+            devices = self.state.get("known_devices", [])
+            before = len(devices)
+            self.state["known_devices"] = [d for d in devices if d["id"] != device_id]
+            if len(self.state["known_devices"]) != before:
+                self.save()
+                return True
+            return False
+
+
+state_manager = StateManager()

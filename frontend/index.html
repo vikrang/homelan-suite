@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <meta name="theme-color" content="#4e6b88" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="HomeLAN" />
+  <title>HomeLAN Suite — Storage Pool, Media & WOL</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btnMobileMenu" class="icon-btn mobile-only" title="Toggle Sidebar" aria-label="Menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+        <div class="brand">
+          <div class="brand-logo">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="7" rx="2"/>
+              <rect x="2" y="14" width="20" height="7" rx="2"/>
+              <circle cx="6.5" cy="6.5" r="1" fill="currentColor"/>
+              <circle cx="6.5" cy="17.5" r="1" fill="currentColor"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-title">HomeLAN Suite</div>
+            <div class="brand-sub" id="hostBadge">Connecting…</div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary Views">
+        <button class="nav-pill active" data-view="files">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>Files</span>
+        </button>
+        <button class="nav-pill" data-view="media">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          <span>Media</span>
+        </button>
+        <button class="nav-pill" data-view="drives">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          <span>Drives &amp; Mounter</span>
+        </button>
+        <button class="nav-pill" data-view="cloud">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+          <span>Cloud Drives</span>
+        </button>
+        <button class="nav-pill" data-view="devices">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+          <span>Devices &amp; WOL</span>
+        </button>
+        <button class="nav-pill" data-view="setup">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Install &amp; Setup</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="sys-mini" id="sysStatsBadge" title="Local CPU / RAM">--</div>
+        <button id="btnThemeToggle" class="icon-btn" title="Switch Light / Dark Theme" aria-label="Toggle Theme">
+          <svg id="themeIconSun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
+        <button id="btnSettings" class="icon-btn" title="Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <!-- Sidebar -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-heading">
+            <span>LAN Machines</span>
+            <button id="btnRefreshDevices" class="mini-btn" title="Refresh LAN Peers">↻</button>
+          </div>
+          <div id="sidebarNodes" class="node-list"></div>
+        </div>
+
+        <div class="sidebar-section flex-grow">
+          <div class="sidebar-heading">
+            <span id="sidebarDrivesTitle">Storage Pool</span>
+            <div style="display:flex; gap:4px;">
+              <button id="btnSidebarPairAndroid" class="mini-btn" title="Pair Android Phone">+ Android</button>
+              <button id="btnRefreshDrives" class="mini-btn" title="Refresh Drives">↻</button>
+            </div>
+          </div>
+          <div id="sidebarDrives" class="drive-list"></div>
+
+          <div class="sidebar-heading" style="margin-top:12px;">
+            <span>Cloud Drives</span>
+            <button id="btnSidebarAddCloud" class="mini-btn" title="Mount Cloud Drive">+ Cloud</button>
+          </div>
+          <div id="sidebarClouds" class="drive-list"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="lan-url-box">
+            <div class="lan-url-label">Open on Phone / iPad</div>
+            <div class="lan-url-row">
+              <code id="lanUrlText">—</code>
+              <button id="btnCopyLanUrl" class="mini-btn" title="Copy URL">Copy</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Content Panel -->
+      <main class="main-panel">
+        <!-- ================= VIEW: FILES ================= -->
+        <section id="view-files" class="view active">
+          <div class="toolbar">
+            <div class="toolbar-row nav-header-row">
+              <div class="nav-arrows-group" role="group" aria-label="Directory Navigation">
+                <button id="btnNavBack" class="nav-arrow-btn" title="Back (Alt + Left)" disabled>←</button>
+                <button id="btnNavForward" class="nav-arrow-btn" title="Forward (Alt + Right)" disabled>→</button>
+                <button id="btnNavUp" class="nav-arrow-btn" title="Parent Directory (Alt + Up)" disabled>↑</button>
+                <button id="btnNavRefresh" class="nav-arrow-btn" title="Refresh Folder">↻</button>
+              </div>
+              <div id="breadcrumbs" class="breadcrumbs-bar"></div>
+              <div class="toolbar-actions">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input id="fileSearchInput" type="search" placeholder="Search drive… (Enter)" />
+                </div>
+                <select id="sortSelect" class="select-ctrl" title="Sort files">
+                  <option value="name">Name</option>
+                  <option value="size">Size</option>
+                  <option value="date">Modified</option>
+                  <option value="type">Type</option>
+                </select>
+                <button id="btnSortDir" class="nav-arrow-btn" title="Toggle Ascending / Descending">▲</button>
+                <div class="seg-group">
+                  <button id="btnViewGrid" class="seg-btn active" title="Grid View">⊞</button>
+                  <button id="btnViewList" class="seg-btn" title="List View">☰</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="toolbar-row secondary-bar">
+              <div class="action-group">
+                <button id="btnUploadFiles" class="btn btn-primary">⬆ Upload Files</button>
+                <button id="btnUploadFolder" class="btn btn-ghost">Upload Folder</button>
+                <button id="btnNewFolder" class="btn btn-ghost">+ New Folder</button>
+                <button id="btnOpenTerminal" class="btn btn-ghost" title="Open Terminal in Current Folder">&gt;_ Terminal</button>
+                <button id="btnPaste" class="btn btn-accent hidden">Paste (<span id="clipboardCount">0</span>)</button>
+                <button id="btnSelectAll" class="btn btn-ghost">Select All</button>
+              </div>
+              <div class="action-group" id="selectionBar" style="display:none;">
+                <span class="sel-pill"><strong id="selCount">0</strong> selected</span>
+                <button id="btnSelDownload" class="btn btn-ghost">Download</button>
+                <button id="btnSelCopy" class="btn btn-ghost">Copy</button>
+                <button id="btnSelCut" class="btn btn-ghost">Move</button>
+                <button id="btnSelCompress" class="btn btn-ghost">Zip / 7z</button>
+                <button id="btnSelDelete" class="btn btn-danger">Delete</button>
+                <button id="btnSelClear" class="btn btn-ghost">✕</button>
+              </div>
+            </div>
+
+            <!-- Compact Header Table: Parent Jump + Subfolders Traversal Strip + Folder Stats -->
+            <div id="dirNavStrip" class="dir-nav-strip">
+              <div class="dir-strip-left">
+                <button id="btnStripUp" class="strip-nav-btn hidden" title="Go up one folder">↑ ..</button>
+                <button id="btnSubScrollLeft" class="strip-scroll-btn hidden" title="Scroll folders left">‹</button>
+                <div id="subfolderPills" class="subfolder-pills"></div>
+                <button id="btnSubScrollRight" class="strip-scroll-btn hidden" title="Scroll folders right">›</button>
+              </div>
+              <div id="dirStatsSummary" class="dir-stats-summary muted">—</div>
+            </div>
+          </div>
+
+          <input id="fileUploadInput" type="file" multiple hidden />
+          <input id="folderUploadInput" type="file" webkitdirectory directory multiple hidden />
+
+          <div id="fileDropZone" class="file-canvas">
+            <div id="dropOverlay" class="drop-overlay hidden">
+              <div class="drop-card">
+                <div class="drop-icon">⬆</div>
+                <h3>Drop files or folders to upload</h3>
+                <p>Transfers directly over your local gigabit LAN</p>
+              </div>
+            </div>
+            <div id="fileListContainer" class="file-grid"></div>
+          </div>
+        </section>
+
+        <!-- ================= VIEW: MEDIA ================= -->
+        <section id="view-media" class="view">
+          <div class="section-header">
+            <div>
+              <h2>Media Hub</h2>
+              <p class="muted">Instant HTTP range streaming for desktop, Android &amp; iPad — zero formatting required.</p>
+            </div>
+            <div class="action-group">
+              <div class="seg-group">
+                <button class="seg-btn media-filter active" data-type="all">All</button>
+                <button class="seg-btn media-filter" data-type="video">Videos</button>
+                <button class="seg-btn media-filter" data-type="audio">Audio</button>
+                <button class="seg-btn media-filter" data-type="image">Photos</button>
+              </div>
+              <button id="btnScanMedia" class="btn btn-primary">↻ Scan Selected Drive</button>
+              <a id="btnOpenJellyfin" class="btn btn-accent hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
+            </div>
+          </div>
+          <div id="mediaGrid" class="media-grid"></div>
+        </section>
+
+        <!-- ================= VIEW: DRIVES & MOUNTER ================= -->
+        <section id="view-drives" class="view">
+          <div class="section-header">
+            <div>
+              <h2>Drives, Shares &amp; Non-Invasive Mounter</h2>
+              <p class="muted">All native partitions (NTFS, ext4, exFAT, USB, SMB) and paired Android phones stay untouched.</p>
+            </div>
+            <div class="action-group">
+              <button id="btnOpenAndroidPair" class="btn btn-primary">+ Pair Android Phone</button>
+              <button id="btnRefreshDrivesPage" class="btn btn-ghost">↻ Rescan Drives</button>
+            </div>
+          </div>
+
+          <div id="drivesCardGrid" class="cards-grid"></div>
+
+          <div class="two-col-grid">
+            <div class="panel-card">
+              <h3>📌 Pin Local Folder to Storage Pool</h3>
+              <p class="muted">Expose any folder or external USB drive directory as a named shortcut across your LAN.</p>
+              <form id="formPinShare" class="form-stack">
+                <label>Display Name
+                  <input id="pinName" type="text" placeholder="e.g., Movies, Family Photos, Projects" required />
+                </label>
+                <label>Folder Path on Selected Machine
+                  <input id="pinPath" type="text" placeholder="e.g., D:\Movies or /mnt/data/media" required />
+                </label>
+                <button type="submit" class="btn btn-primary">Pin Folder</button>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h3>🔌 Mount Network SMB / CIFS Share</h3>
+              <p class="muted">Mount a shared folder from another Windows or Linux PC directly into this machine.</p>
+              <form id="formMountShare" class="form-stack">
+                <label>Network Share Path
+                  <input id="mountNetPath" type="text" placeholder="\\192.168.1.50\Media  or  smb://192.168.1.50/Media" required />
+                </label>
+                <div class="form-row">
+                  <label>Windows Drive Letter (opt.)
+                    <input id="mountDriveLetter" type="text" maxlength="2" placeholder="Z" />
+                  </label>
+                  <label>Linux Mount Point (opt.)
+                    <input id="mountPointLinux" type="text" placeholder="/mnt/desktop2" />
+                  </label>
+                </div>
+                <div class="form-row">
+                  <label>Username (optional)
+                    <input id="mountUser" type="text" placeholder="Guest if blank" />
+                  </label>
+                  <label>Password (optional)
+                    <input id="mountPass" type="password" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Mount Share</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="panel-card" id="archiveEngineCard">
+            <h3>🗜 Archive Engine &amp; Native Mobile Mount Info</h3>
+            <div id="archiveCapabilitiesInfo" class="muted">Checking…</div>
+            <div id="smbQuickGuide" class="info-box"></div>
+          </div>
+        </section>
+
+        <!-- ================= VIEW: CLOUD DRIVES ================= -->
+        <section id="view-cloud" class="view">
+          <div class="section-header">
+            <div>
+              <h2>Cloud Drives (Google Drive, OneDrive, MEGA, Yandex, Dropbox &amp; WebDAV)</h2>
+              <p class="muted">Mount your cloud storage cleanly into HomeLAN File Manager without syncing everything to your hard disk.</p>
+            </div>
+            <div class="action-group">
+              <button id="btnInstallRclone" class="btn btn-ghost hidden">Install rclone Engine</button>
+              <button id="btnRefreshCloud" class="btn btn-ghost">↻ Refresh Cloud</button>
+            </div>
+          </div>
+
+          <div id="cloudMountedGrid" class="cards-grid"></div>
+
+          <div class="panel-card" id="cloudDetectedPanel">
+            <div class="panel-header-row">
+              <h3>Detected Cloud Folders on This PC</h3>
+              <span class="badge">1-Click Mount</span>
+            </div>
+            <p class="muted">Existing local sync folders (OneDrive, Google Drive, Dropbox, MEGA, Yandex Disk) ready to attach directly.</p>
+            <div id="cloudDetectedList" class="cards-grid"></div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="panel-card">
+              <h3>Connect a Cloud Account (Google Drive, MEGA, Dropbox, Yandex, OneDrive)</h3>
+              <p class="muted" id="rcloneStatusText">Checking rclone engine…</p>
+              <div id="rcloneExistingBox" class="hidden"></div>
+              <form id="formCloudRclone" class="form-stack">
+                <label>1. Choose Cloud Service
+                  <select id="cloudProviderSelect">
+                    <option value="drive">Google Drive</option>
+                    <option value="onedrive">Microsoft OneDrive</option>
+                    <option value="mega">MEGA</option>
+                    <option value="yandex">Yandex Disk</option>
+                    <option value="dropbox">Dropbox</option>
+                    <option value="pcloud">pCloud</option>
+                    <option value="box">Box</option>
+                  </select>
+                </label>
+                <label>2. Give It a Name (anything you like)
+                  <input id="cloudRcDisplayName" type="text" placeholder="e.g., My Google Drive, MEGA Cloud" required />
+                </label>
+                <div id="cloudMegaFields" class="form-row hidden">
+                  <label>MEGA Email
+                    <input id="cloudMegaUser" type="email" placeholder="you@example.com" />
+                  </label>
+                  <label>MEGA Password
+                    <input id="cloudMegaPass" type="password" placeholder="MEGA password" />
+                  </label>
+                </div>
+                <div id="cloudOauthHint" class="info-box">
+                  <strong>How it works:</strong> Click the button below on this PC → the official sign-in page (Google / Microsoft / Dropbox / Yandex) will open in a browser tab → sign in and click <strong>Allow</strong> → your cloud drive and its real storage size (e.g. 5 TB) will appear automatically.
+                </div>
+                <button type="submit" class="btn btn-primary" id="btnCloudRcloneSubmit">3. Sign In &amp; Mount Cloud</button>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h3>Direct WebDAV Cloud (Zero Extra Installs)</h3>
+              <p class="muted">Works out-of-the-box with Yandex Disk, pCloud, Koofr, Nextcloud, OwnCloud, or any WebDAV server.</p>
+              <form id="formCloudWebdav" class="form-stack">
+                <label>Quick Preset
+                  <select id="cloudWebdavPreset">
+                    <option value="">Custom WebDAV Server</option>
+                    <option value="yandex|https://webdav.yandex.com">Yandex Disk (webdav.yandex.com)</option>
+                    <option value="pcloud|https://webdav.pcloud.com">pCloud (webdav.pcloud.com)</option>
+                    <option value="koofr|https://app.koofr.net/dav/Koofr">Koofr (app.koofr.net/dav/Koofr)</option>
+                    <option value="nextcloud|https://">Nextcloud / OwnCloud</option>
+                  </select>
+                </label>
+                <label>Display Name
+                  <input id="cloudDavName" type="text" placeholder="e.g., Yandex Disk, Home Nextcloud" required />
+                </label>
+                <label>WebDAV URL
+                  <input id="cloudDavUrl" type="url" placeholder="https://webdav.yandex.com" required />
+                </label>
+                <div class="form-row">
+                  <label>Username / Email
+                    <input id="cloudDavUser" type="text" placeholder="Account username" />
+                  </label>
+                  <label>App Password
+                    <input id="cloudDavPass" type="password" placeholder="Password or App Password" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Test &amp; Mount WebDAV Cloud</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= VIEW: DEVICES & WOL ================= -->
+        <section id="view-devices" class="view">
+          <div class="section-header">
+            <div>
+              <h2>LAN Devices, Wake-on-LAN &amp; Power Control</h2>
+              <p class="muted">Auto-discover any Windows/Linux SMB share, Android FTP phone, or HomeLAN peer on your home network, and wake/sleep PCs on demand.</p>
+            </div>
+            <div class="action-group">
+              <button id="btnArpScan" class="btn btn-primary">Scan Home Network</button>
+              <button id="btnAddDeviceModal" class="btn btn-ghost">+ Add WOL Device</button>
+            </div>
+          </div>
+
+          <div id="devicesGrid" class="cards-grid"></div>
+
+          <div id="arpResultsPanel" class="panel-card hidden">
+            <div class="panel-header-row">
+              <h3 id="lanScanHeading">Discovered Home Network Devices</h3>
+              <button id="btnCloseArp" class="mini-btn">✕</button>
+            </div>
+            <p class="muted">Any machine with SMB shares, Android FTP, Jellyfin, or HomeLAN is automatically detected for 1-click mounting or WOL.</p>
+            <div id="arpList" class="cards-grid"></div>
+          </div>
+        </section>
+
+        <!-- ================= VIEW: INSTALL & SETUP ================= -->
+        <section id="view-setup" class="view">
+          <div class="section-header">
+            <div>
+              <h2>Install &amp; Setup Hub (Windows, Linux &amp; Android / iPad)</h2>
+              <p class="muted">Deploy HomeLAN Suite to guest PCs, enable auto-start on boot, or install the Android / iPad app right from here.</p>
+            </div>
+            <button id="btnRefreshSetup" class="btn btn-ghost">↻ Refresh Status</button>
+          </div>
+
+          <div class="panel-card">
+            <h3>Using a Guest Laptop or Desktop? Why Its Local Drives Aren't Shown Yet</h3>
+            <p class="muted" style="margin:0;">
+              Web browsers block websites from directly reading a visitor's hard drives for security. To share a guest Windows or Linux PC's drives in the File Manager:
+            </p>
+            <div class="info-box">
+              <strong>Option A (Best — Full Drives + WOL + Preview):</strong> Click <strong>Download Full HomeLAN Suite (.zip)</strong> below on that guest PC, extract it, and run <code>start-windows.bat</code> (Windows) or <code>./start-linux.sh</code> (Linux). Both PCs auto-discover each other in ~5 seconds.<br/>
+              <strong>Option B (No Install):</strong> Use <strong>Upload Files / Download</strong> right from the guest browser, or go to <strong>Devices &amp; WOL → Scan Home Network</strong> to mount the guest PC's Windows/Samba SMB share.<br/>
+              <strong>Option C (Android Phone):</strong> Click <strong>Pair Android Phone</strong> to mount your phone's storage wirelessly into the File Manager.
+            </div>
+            <div class="card-actions">
+              <a class="btn btn-primary" href="/api/setup/download-suite" download="homelan-suite.zip">⬇ Download Full HomeLAN Suite (.zip)</a>
+              <button id="btnSetupPairAndroid" class="btn btn-ghost">Pair Android Phone</button>
+              <button id="btnSetupGoScan" class="btn btn-ghost">Scan Home Network (SMB)</button>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="panel-card">
+              <div class="panel-header-row">
+                <h3>Auto-Start on Boot (Selected Machine)</h3>
+                <span id="autostartBadge" class="badge">Checking…</span>
+              </div>
+              <p class="muted" id="autostartInfo">Install or remove automatic startup when this PC signs in (works on both Windows and Linux without Admin/root).</p>
+              <div class="form-stack">
+                <label>Security PIN (default: 1234)
+                  <input id="setupPinInput" type="password" inputmode="numeric" placeholder="Enter PIN" />
+                </label>
+                <div class="card-actions">
+                  <button id="btnInstallAutostart" class="btn btn-primary">Install Auto-Start on This PC</button>
+                  <button id="btnRemoveAutostart" class="btn btn-danger">Remove Auto-Start</button>
+                </div>
+              </div>
+              <div class="info-box" style="margin-top:6px;">
+                <strong>Download Full OS Setup Scripts (WOL + Firewall + 7-Zip + System Boot Service):</strong>
+                <div class="card-actions" style="margin-top:8px;">
+                  <a class="btn btn-ghost btn-sm" href="/api/setup/download/windows-setup" download="setup-windows.ps1">⬇ setup-windows.ps1</a>
+                  <a class="btn btn-ghost btn-sm" href="/api/setup/download/linux-setup" download="setup-linux.sh">⬇ setup-linux.sh</a>
+                  <a class="btn btn-ghost btn-sm" href="/api/setup/download/router-guide" download="ROUTER-AND-NETWORK-GUIDE.md">⬇ Router &amp; WOL Guide</a>
+                </div>
+                <div class="muted" style="margin-top:8px; font-size:0.78rem;">
+                  Windows (Admin PowerShell): <code>powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1 -InstallAutoStart</code><br/>
+                  Linux (Terminal): <code>chmod +x scripts/setup-linux.sh &amp;&amp; sudo ./scripts/setup-linux.sh --autostart</code>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <h3>Android App (APK + PWA) &amp; iPad</h3>
+              <p class="muted">Install the native HomeLAN Android APK directly over Wi-Fi, or add the web app to your Android / iPad Home Screen.</p>
+              <div id="androidApkBox" class="info-box hidden"></div>
+              <div class="qr-wrap">
+                <img id="setupQrImg" src="/api/qr.svg" alt="Scan to open HomeLAN on Android or iPad" />
+                <code id="setupLanUrl">—</code>
+                <div class="card-actions" style="justify-content:center;">
+                  <a id="btnDownloadApk" class="btn btn-primary btn-sm hidden" href="/api/setup/download-apk" download="HomeLAN-Android.apk">⬇ Install Android APK</a>
+                  <button id="btnInstallPwa" class="btn btn-ghost btn-sm">Install Web App (PWA)</button>
+                  <button id="btnSetupCopyUrl" class="btn btn-ghost btn-sm">Copy URL</button>
+                </div>
+                <div class="muted" style="font-size:0.78rem; text-align:center;">
+                  Android Chrome: <strong>Menu (⋮) → Install app / Add to Home screen</strong><br/>
+                  iPad Safari: <strong>Share → Add to Home Screen</strong>
+                </div>
+              </div>
+              <div class="info-box">
+                <strong>Recommended Companion Android Apps:</strong><br/>
+                • <strong>Phone Storage in File Manager (Wi-Fi FTP):</strong>
+                <a href="https://f-droid.org/packages/me.zhanghai.android.files/" target="_blank" rel="noopener">Material Files (Free / Open-Source)</a> or
+                <a href="https://play.google.com/store/apps/details?id=com.cxinventor.file.explorer" target="_blank" rel="noopener">CX File Explorer</a><br/>
+                • <strong>Wake PCs When All Are Off (WOL):</strong>
+                <a href="https://play.google.com/store/apps/details?id=co.uk.mrwebb.wakeonlan" target="_blank" rel="noopener">Wake On Lan (Android)</a> /
+                <a href="https://apps.apple.com/app/mocha-wol/id422625778" target="_blank" rel="noopener">Mocha WOL (iPad)</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>Quick Copy: PC MAC Addresses (For Mobile WOL Apps)</h3>
+            <div id="setupMacTable" class="muted">Loading…</div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Bar -->
+    <nav class="mobile-bottom-nav">
+      <button class="mnav-btn active" data-view="files">Files</button>
+      <button class="mnav-btn" data-view="media">Media</button>
+      <button class="mnav-btn" data-view="drives">Drives</button>
+      <button class="mnav-btn" data-view="cloud">Cloud</button>
+      <button class="mnav-btn" data-view="devices">WOL</button>
+      <button class="mnav-btn" data-view="setup">Install</button>
+    </nav>
+  </div>
+
+  <!-- Persistent Bottom Audio Bar -->
+  <div id="audioBar" class="audio-bar hidden">
+    <div class="audio-meta">
+      <strong id="audioTitle">—</strong>
+      <span id="audioSub" class="muted">—</span>
+    </div>
+    <audio id="globalAudio" controls></audio>
+    <button id="btnCloseAudio" class="icon-btn" title="Close Player">✕</button>
+  </div>
+
+  <!-- Upload / Transfer Progress Drawer -->
+  <div id="transferWidget" class="transfer-widget hidden">
+    <div class="transfer-header">
+      <strong id="transferTitle">Uploading…</strong>
+      <span id="transferStats">0%</span>
+    </div>
+    <div class="progress-track"><div id="transferFill" class="progress-fill"></div></div>
+  </div>
+
+  <!-- Rich Preview / Archive Modal -->
+  <div id="previewModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="previewModal"></div>
+    <div class="modal-box modal-xl">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <h3 id="previewTitle">Preview</h3>
+          <span id="previewMeta" class="muted"></span>
+        </div>
+        <div class="modal-actions">
+          <button id="btnPreviewPrev" class="btn btn-ghost hidden">◀ Prev</button>
+          <button id="btnPreviewNext" class="btn btn-ghost hidden">Next ▶</button>
+          <button id="btnPreviewRunPy" class="btn btn-success hidden">▶ Run Script</button>
+          <button id="btnPreviewSaveText" class="btn btn-primary hidden">Save Changes</button>
+          <button id="btnPreviewExpand" class="btn btn-ghost" title="Toggle Fullscreen Preview">⛶ Fullscreen</button>
+          <a id="btnPreviewDownload" class="btn btn-ghost" download>Download</a>
+          <button class="icon-btn" data-close="previewModal">✕</button>
+        </div>
+      </div>
+      <div id="previewBody" class="modal-body preview-body"></div>
+    </div>
+  </div>
+
+  <!-- Generic Action Modal (Add Device / Settings / Compress / Extract / Power PIN) -->
+  <div id="dialogModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="dialogModal"></div>
+    <div class="modal-box modal-md">
+      <div class="modal-header">
+        <h3 id="dialogTitle">Dialog</h3>
+        <button class="icon-btn" data-close="dialogModal">✕</button>
+      </div>
+      <div id="dialogBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

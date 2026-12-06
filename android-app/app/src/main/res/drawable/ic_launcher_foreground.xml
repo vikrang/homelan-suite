@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top Server Node -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,34 L78,34 C80.2,34 82,35.8 82,38 L82,48 C82,50.2 80.2,52 78,52 L30,52 C27.8,52 26,50.2 26,48 L26,38 C26,35.8 27.8,34 30,34 Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#E2E8F0" />
+    <path
+        android:fillColor="#48BB78"
+        android:pathData="M36,43m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <!-- Bottom Server Node -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30,58 L78,58 C80.2,58 82,59.8 82,62 L82,72 C82,74.2 80.2,76 78,76 L30,76 C27.8,76 26,74.2 26,72 L26,62 C26,59.8 27.8,58 30,58 Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#90CDF4" />
+    <path
+        android:fillColor="#63B3ED"
+        android:pathData="M36,67m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <!-- WOL Lightning Bolt Accent -->
+    <path
+        android:fillColor="#F6AD55"
+        android:pathData="M67,38 L60,47 L65,47 L63,56 L72,45 L67,45 Z" />
+</vector>

@@ -1,0 +1,10 @@
+# HomeLAN Suite — Custom Python Scripts Auto-Start List
+#
+# Add one Python script path (and optional arguments) per line.
+# Every script listed here—plus any `.py` file dropped into `scripts/autostart_py/`—
+# will start automatically at boot alongside HomeLAN Suite.
+# Logs are written to `data/logs/`.
+#
+# Examples (remove `#` to enable):
+# C:\Users\YourName\Scripts\my_monitor.py
+# D:\Projects\sync_job.py --interval 300

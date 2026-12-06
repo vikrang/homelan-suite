@@ -1,0 +1,24 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local per-machine state (PIN, IPs, paired devices, mounted paths)
+data/
+*.log
+
+# Android Gradle & local SDK paths
+android-app/.gradle/
+android-app/.kotlin/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.apk
+
+# OS / IDE junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

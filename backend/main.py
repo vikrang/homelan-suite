@@ -1,0 +1,1267 @@
+from __future__ import annotations
+
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .android import (
+    adb_connect_wireless,
+    adb_pair_wireless,
+    android_batch_zip_temp,
+    android_delete,
+    android_list_directory,
+    android_mkdir,
+    android_read_text,
+    android_rename,
+    android_save_text,
+    android_search_files,
+    android_stream_response,
+    android_upload_files,
+    get_android_capabilities,
+    is_android_root,
+    test_ftp_connection,
+    transfer_with_android,
+)
+from .archives import create_archive, extract_archive, get_archive_capabilities, list_archive_entries
+from .cloud import (
+    cloud_batch_zip_temp,
+    cloud_delete,
+    cloud_list_directory,
+    cloud_mkdir,
+    cloud_read_text,
+    cloud_rename,
+    cloud_save_text,
+    cloud_search_files,
+    cloud_stream_response,
+    cloud_upload_files,
+    create_rclone_remote,
+    get_cloud_status,
+    install_rclone_helper,
+    is_cloud_root,
+    test_webdav_connection,
+    transfer_with_cloud,
+)
+from .config import BASE_DIR, state_manager
+from .discovery import discovery_service
+from .drives import (
+    get_system_stats,
+    list_storage_roots,
+    mount_network_share,
+    safe_resolve,
+    unmount_network_share,
+)
+from .files import (
+    build_range_stream_response,
+    copy_or_move_items,
+    create_batch_zip_temp,
+    create_folder,
+    delete_items,
+    list_directory,
+    rename_item,
+    save_uploaded_files,
+    search_files,
+)
+from .media import scan_media_items
+from .network_scan import list_smb_shares_for_host, scan_home_network
+from .power import normalize_mac, scan_arp_neighbors, schedule_local_power_action, send_wol
+from .readers import get_comic_info, get_comic_page_response, read_epub_book, read_office_document
+from .runner import open_terminal_at_folder, run_script, run_shell_command
+from .setup_hub import (
+    create_suite_bundle_zip,
+    find_built_android_apk,
+    get_autostart_status,
+    install_autostart,
+    remove_autostart,
+)
+from .system_tools import (
+    get_disk_health,
+    list_printers,
+    print_local_file,
+    print_test_page,
+    printer_queue_action,
+    run_scandisk,
+)
+
+FRONTEND_DIR = BASE_DIR / "frontend"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    discovery_service.start()
+    yield
+    discovery_service.stop()
+
+
+app = FastAPI(title="HomeLAN Suite", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def no_cache_api_middleware(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
+# -------------------- Pydantic Models --------------------
+
+class SettingsUpdate(BaseModel):
+    node_name: str | None = None
+    power_pin: str | None = None
+    jellyfin_url: str | None = None
+    allow_hidden_files: bool | None = None
+
+
+class PinShareRequest(BaseModel):
+    name: str
+    path: str
+
+
+class MountShareRequest(BaseModel):
+    network_path: str
+    drive_letter: str = ""
+    mount_point: str = ""
+    username: str = ""
+    password: str = ""
+    persistent: bool = False
+
+
+class UnmountShareRequest(BaseModel):
+    target: str
+
+
+class DeviceRegisterRequest(BaseModel):
+    name: str
+    mac: str
+    ip: str = ""
+    port: int = 8090
+    os: str = "Unknown"
+    notes: str = ""
+
+
+class WolRequest(BaseModel):
+    mac: str
+    ip: str = ""
+
+
+class PowerActionRequest(BaseModel):
+    action: str  # sleep | shutdown | restart
+    pin: str
+
+
+class MkdirRequest(BaseModel):
+    root_id: str
+    rel_path: str = ""
+    name: str
+
+
+class RenameRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    new_name: str
+
+
+class DeleteRequest(BaseModel):
+    root_id: str
+    rel_paths: list[str]
+
+
+class TransferRequest(BaseModel):
+    src_root_id: str
+    src_rel_paths: list[str]
+    dst_root_id: str
+    dst_rel_path: str
+    mode: str = "copy"  # copy | move
+
+
+class SaveTextRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    content: str
+
+
+class ExtractArchiveRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    dest_rel_path: str = ""
+    into_subfolder: bool = True
+    password: str = ""
+
+
+class CompressArchiveRequest(BaseModel):
+    root_id: str
+    rel_paths: list[str]
+    dest_rel_path: str = ""
+    archive_name: str
+    format: str = "zip"
+
+
+class BatchDownloadRequest(BaseModel):
+    root_id: str
+    rel_paths: list[str]
+
+
+class CrossNodeCopyRequest(BaseModel):
+    src_node_id: str
+    src_root_id: str
+    src_rel_path: str
+    dst_root_id: str
+    dst_rel_path: str = ""
+
+
+class AndroidFtpPairRequest(BaseModel):
+    name: str
+    host: str
+    port: int = 2121
+    username: str = ""
+    password: str = ""
+    root_path: str = "/"
+    skip_test: bool = False
+
+
+class AndroidAdbPairRequest(BaseModel):
+    pair_address: str
+    pair_code: str
+    connect_address: str = ""
+    name: str = ""
+
+
+class AndroidAdbConnectRequest(BaseModel):
+    connect_address: str
+    name: str = ""
+
+
+class CloudLocalMountRequest(BaseModel):
+    name: str
+    provider: str = "cloud"
+    path: str
+
+
+class CloudWebDavMountRequest(BaseModel):
+    name: str
+    provider: str = "webdav"
+    url: str
+    username: str = ""
+    password: str = ""
+    skip_test: bool = False
+
+
+class CloudRcloneExistingRequest(BaseModel):
+    name: str
+    provider: str = "cloud"
+    remote: str
+
+
+class CloudRcloneCreateRequest(BaseModel):
+    name: str
+    remote_name: str
+    provider: str
+    params: dict[str, str] = {}
+
+
+class RunScriptRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    args: str = ""
+    interpreter: str = "system"  # system | venv (for .py)
+    timeout: int = 60
+    launch_terminal: bool = False
+    pin: str
+
+
+class OpenTerminalRequest(BaseModel):
+    root_id: str
+    rel_path: str = ""
+    shell: str = "powershell"  # powershell | cmd | wt
+    pin: str
+
+
+class ExecCommandRequest(BaseModel):
+    root_id: str
+    rel_path: str = ""
+    command: str
+    timeout: int = 60
+    pin: str
+
+
+class AutoStartRequest(BaseModel):
+    action: str = "install"  # install | remove
+    pin: str
+
+
+class PrinterActionRequest(BaseModel):
+    printer_name: str
+    action: str  # pause | resume | clear | set-default
+    pin: str = ""
+
+
+class PrinterTestRequest(BaseModel):
+    printer_name: str
+
+
+class PrintStorageFileRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    printer_name: str = ""
+
+
+class ScanDiskRequest(BaseModel):
+    target: str
+    mode: str = "scan"  # scan | online
+    pin: str
+
+
+# -------------------- Info, Settings & Devices --------------------
+
+@app.get("/api/info")
+def api_info() -> dict[str, Any]:
+    return {
+        "node": state_manager.public_settings(),
+        "stats": get_system_stats(),
+        "archives": get_archive_capabilities(),
+    }
+
+
+@app.put("/api/settings")
+def api_update_settings(payload: SettingsUpdate) -> dict[str, Any]:
+    return state_manager.update_settings(payload.model_dump())
+
+
+@app.get("/api/devices")
+def api_devices() -> dict[str, Any]:
+    return {"devices": discovery_service.get_all_devices()}
+
+
+@app.post("/api/devices")
+def api_add_device(payload: DeviceRegisterRequest) -> dict[str, Any]:
+    try:
+        mac = normalize_mac(payload.mac)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rec = state_manager.upsert_known_device({
+        "name": payload.name.strip() or payload.ip or mac,
+        "mac": mac,
+        "ip": payload.ip.strip(),
+        "port": payload.port,
+        "os": payload.os,
+        "notes": payload.notes,
+        "is_homelan": False,
+    })
+    return {"device": rec}
+
+
+@app.delete("/api/devices/{device_id}")
+def api_delete_device(device_id: str) -> dict[str, Any]:
+    removed = state_manager.remove_known_device(device_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Device not found")
+    return {"deleted": True}
+
+
+@app.get("/api/devices/arp-scan")
+def api_arp_scan() -> dict[str, Any]:
+    return {"neighbors": scan_arp_neighbors()}
+
+
+@app.get("/api/network/discover")
+def api_network_discover() -> dict[str, Any]:
+    return scan_home_network()
+
+
+@app.get("/api/network/smb-shares")
+def api_network_smb_shares(ip: str = Query(...)) -> dict[str, Any]:
+    return {"ip": ip, "shares": list_smb_shares_for_host(ip.strip())}
+
+
+@app.post("/api/wol")
+def api_wol(payload: WolRequest) -> dict[str, Any]:
+    try:
+        return send_wol(payload.mac, ip_hint=payload.ip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/power")
+def api_power(payload: PowerActionRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Power PIN")
+    try:
+        return schedule_local_power_action(payload.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Printers & Disk Health / ScanDisk --------------------
+
+@app.get("/api/printers")
+def api_list_printers() -> dict[str, Any]:
+    return list_printers()
+
+
+@app.post("/api/printers/test-page")
+def api_printer_test_page(payload: PrinterTestRequest) -> dict[str, Any]:
+    try:
+        return print_test_page(payload.printer_name)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/printers/queue")
+def api_printer_queue(payload: PrinterActionRequest) -> dict[str, Any]:
+    if payload.pin and not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN")
+    try:
+        return printer_queue_action(payload.printer_name, payload.action)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/printers/print-file")
+def api_print_storage_file(payload: PrintStorageFileRequest) -> dict[str, Any]:
+    try:
+        _, target = safe_resolve(payload.root_id, payload.rel_path)
+        return print_local_file(target, printer_name=payload.printer_name)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (FileNotFoundError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/printers/upload-print")
+async def api_upload_and_print(
+    background_tasks: BackgroundTasks,
+    printer_name: str = Form(""),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    import tempfile
+
+    suffix = Path(file.filename or "document.pdf").suffix or ".bin"
+    tmp = tempfile.NamedTemporaryFile(prefix="homelan_print_", suffix=suffix, delete=False)
+    tmp_path = Path(tmp.name)
+    try:
+        with tmp:
+            while True:
+                chunk = await file.read(256 * 1024)
+                if not chunk:
+                    break
+                tmp.write(chunk)
+        result = print_local_file(tmp_path, printer_name=printer_name)
+        result["file"] = file.filename or tmp_path.name
+    except (FileNotFoundError, RuntimeError) as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _delayed_cleanup(p: Path) -> None:
+        import time
+        time.sleep(25)
+        p.unlink(missing_ok=True)
+
+    background_tasks.add_task(_delayed_cleanup, tmp_path)
+    return result
+
+
+@app.get("/api/disks/health")
+def api_disks_health() -> dict[str, Any]:
+    return get_disk_health()
+
+
+@app.post("/api/disks/scandisk")
+def api_disks_scandisk(payload: ScanDiskRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN")
+    try:
+        return run_scandisk(payload.target, mode=payload.mode)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Drives & Share Mounter --------------------
+
+@app.get("/api/drives")
+def api_drives() -> dict[str, Any]:
+    return {"drives": list_storage_roots()}
+
+
+@app.post("/api/shares/pin")
+def api_pin_share(payload: PinShareRequest) -> dict[str, Any]:
+    try:
+        item = state_manager.add_pinned_share(payload.name, payload.path)
+        return {"share": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/shares/pin/{share_id}")
+def api_unpin_share(share_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_pinned_share(share_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Pinned share not found")
+    return {"deleted": True}
+
+
+@app.post("/api/drives/mount")
+def api_mount_share(payload: MountShareRequest) -> dict[str, Any]:
+    try:
+        return mount_network_share(
+            network_path=payload.network_path,
+            drive_letter=payload.drive_letter,
+            mount_point=payload.mount_point,
+            username=payload.username,
+            password=payload.password,
+            persistent=payload.persistent,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/drives/unmount")
+def api_unmount_share(payload: UnmountShareRequest) -> dict[str, Any]:
+    try:
+        return unmount_network_share(payload.target)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Android Pairing & Offline QR --------------------
+
+@app.get("/api/android/status")
+def api_android_status() -> dict[str, Any]:
+    return {
+        "capabilities": get_android_capabilities(),
+        "paired": state_manager.list_android_devices(),
+    }
+
+
+@app.post("/api/android/pair-ftp")
+def api_android_pair_ftp(payload: AndroidFtpPairRequest) -> dict[str, Any]:
+    host = payload.host.strip()
+    if host.lower().startswith("ftp://"):
+        host = host[6:]
+    if "/" in host:
+        host = host.split("/", 1)[0]
+    port = payload.port
+    if ":" in host:
+        h_part, p_part = host.rsplit(":", 1)
+        host = h_part
+        try:
+            port = int(p_part)
+        except ValueError:
+            pass
+    if not host:
+        raise HTTPException(status_code=400, detail="Android IP / host is required")
+
+    if not payload.skip_test:
+        try:
+            test_ftp_connection(host, port, payload.username, payload.password, payload.root_path)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    rec = state_manager.upsert_android_device({
+        "name": payload.name.strip() or f"Android ({host})",
+        "mode": "ftp",
+        "host": host,
+        "port": port,
+        "username": payload.username.strip(),
+        "password": payload.password,
+        "root_path": payload.root_path.strip() or "/",
+    })
+    return {"status": "paired", "device": rec}
+
+
+@app.post("/api/android/pair-adb")
+def api_android_pair_adb(payload: AndroidAdbPairRequest) -> dict[str, Any]:
+    try:
+        pair_res = adb_pair_wireless(payload.pair_address, payload.pair_code)
+        if payload.connect_address.strip():
+            conn_res = adb_connect_wireless(payload.connect_address, name=payload.name)
+            return {"status": "paired_and_connected", "pair": pair_res, **conn_res}
+        return pair_res
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/android/connect-adb")
+def api_android_connect_adb(payload: AndroidAdbConnectRequest) -> dict[str, Any]:
+    try:
+        return adb_connect_wireless(payload.connect_address, name=payload.name)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/android/{device_id}")
+def api_android_unpair(device_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_android_device(device_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Paired Android device not found")
+    return {"deleted": True}
+
+
+@app.get("/api/qr.svg")
+def api_qr_svg(text: str = Query("")):
+    target = text.strip()
+    if not target:
+        s = state_manager.public_settings()
+        target = f"http://{s['ip']}:{s['port']}"
+    try:
+        import io
+        import segno  # type: ignore
+
+        buf = io.BytesIO()
+        qr = segno.make(target, error="m")
+        qr.save(buf, kind="svg", scale=5, border=2, dark="#242b33", light="#ffffff", xmldecl=False)
+        return Response(content=buf.getvalue(), media_type="image/svg+xml")
+    except Exception:
+        raise HTTPException(status_code=501, detail="QR generator (segno) not installed")
+
+
+# -------------------- Cloud Drives (Google Drive, OneDrive, MEGA, Yandex, Dropbox, WebDAV) --------------------
+
+@app.get("/api/cloud/status")
+def api_cloud_status() -> dict[str, Any]:
+    return get_cloud_status()
+
+
+@app.post("/api/cloud/install-rclone")
+def api_cloud_install_rclone() -> dict[str, Any]:
+    try:
+        return install_rclone_helper()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/cloud/mount-local")
+def api_cloud_mount_local(payload: CloudLocalMountRequest) -> dict[str, Any]:
+    resolved = str(Path(payload.path).expanduser().resolve())
+    if not os.path.isdir(resolved):
+        raise HTTPException(status_code=400, detail=f"Folder does not exist: {resolved}")
+    rec = state_manager.upsert_cloud_drive({
+        "name": payload.name.strip() or Path(resolved).name,
+        "provider": payload.provider.strip().lower() or "cloud",
+        "mode": "local",
+        "path": resolved,
+    })
+    return {"status": "mounted", "drive": rec}
+
+
+@app.post("/api/cloud/mount-webdav")
+def api_cloud_mount_webdav(payload: CloudWebDavMountRequest) -> dict[str, Any]:
+    url = payload.url.strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="WebDAV URL must start with https:// or http://")
+    if not payload.skip_test:
+        try:
+            test_webdav_connection(url, payload.username, payload.password)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rec = state_manager.upsert_cloud_drive({
+        "name": payload.name.strip() or payload.provider.title(),
+        "provider": payload.provider.strip().lower() or "webdav",
+        "mode": "webdav",
+        "url": url.rstrip("/"),
+        "username": payload.username.strip(),
+        "password": payload.password,
+    })
+    return {"status": "mounted", "drive": rec}
+
+
+@app.post("/api/cloud/mount-rclone-existing")
+def api_cloud_mount_rclone_existing(payload: CloudRcloneExistingRequest) -> dict[str, Any]:
+    remote = payload.remote.strip()
+    if not remote.endswith(":"):
+        remote += ":"
+    rec = state_manager.upsert_cloud_drive({
+        "name": payload.name.strip() or remote.rstrip(":"),
+        "provider": payload.provider.strip().lower() or "cloud",
+        "mode": "rclone",
+        "remote": remote,
+    })
+    return {"status": "mounted", "drive": rec}
+
+
+@app.post("/api/cloud/create-rclone")
+def api_cloud_create_rclone(payload: CloudRcloneCreateRequest) -> dict[str, Any]:
+    try:
+        created = create_rclone_remote(payload.remote_name, payload.provider, payload.params)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rec = state_manager.upsert_cloud_drive({
+        "name": payload.name.strip() or created["name"],
+        "provider": payload.provider.strip().lower(),
+        "mode": "rclone",
+        "remote": created["remote"],
+    })
+    return {"status": "mounted", "drive": rec}
+
+
+@app.delete("/api/cloud/{cloud_id}")
+def api_cloud_unmount(cloud_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_cloud_drive(cloud_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Cloud drive not found")
+    return {"deleted": True}
+
+
+# -------------------- Python Script Runner (Local & Cloud) --------------------
+
+@app.post("/api/scripts/run")
+def api_run_python_script(payload: RunScriptRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return run_script(
+        root_id=payload.root_id,
+        rel_path=payload.rel_path,
+        args_str=payload.args,
+        interpreter=payload.interpreter,
+        timeout=payload.timeout,
+        launch_terminal=payload.launch_terminal,
+    )
+
+
+@app.post("/api/terminal/open")
+def api_open_terminal(payload: OpenTerminalRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return open_terminal_at_folder(payload.root_id, payload.rel_path, shell=payload.shell)
+
+
+@app.post("/api/terminal/exec")
+def api_exec_command(payload: ExecCommandRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return run_shell_command(payload.root_id, payload.rel_path, payload.command, timeout=payload.timeout)
+
+
+# -------------------- Comic, E-Book & Office Inline Readers --------------------
+
+@app.get("/api/comic/info")
+def api_comic_info(root_id: str = Query(...), rel_path: str = Query(...)) -> dict[str, Any]:
+    return get_comic_info(root_id, rel_path)
+
+
+@app.get("/api/comic/page")
+def api_comic_page(
+    root_id: str = Query(...),
+    rel_path: str = Query(...),
+    page: int = Query(0, ge=0),
+):
+    return get_comic_page_response(root_id, rel_path, page)
+
+
+@app.get("/api/ebook/read")
+def api_ebook_read(root_id: str = Query(...), rel_path: str = Query(...)) -> dict[str, Any]:
+    return read_epub_book(root_id, rel_path)
+
+
+@app.get("/api/office/read")
+def api_office_read(root_id: str = Query(...), rel_path: str = Query(...)) -> dict[str, Any]:
+    return read_office_document(root_id, rel_path)
+
+
+# -------------------- Setup, Installers, Suite Bundle & PWA Manifest --------------------
+
+@app.get("/api/setup/status")
+def api_setup_status() -> dict[str, Any]:
+    node = state_manager.public_settings()
+    lan_url = f"http://{node['ip']}:{node['port']}"
+    apk = find_built_android_apk()
+    return {
+        "autostart": get_autostart_status(),
+        "node": node,
+        "lan_url": lan_url,
+        "bundle_url": "/api/setup/download-suite",
+        "android_apk": apk or {"available": False},
+        "apk_download_url": f"{lan_url}/api/setup/download-apk" if apk else "",
+    }
+
+
+@app.get("/api/setup/download-apk")
+def api_download_android_apk():
+    apk = find_built_android_apk()
+    if not apk:
+        raise HTTPException(status_code=404, detail="No compiled Android APK found in android-app/app/build/outputs/apk/")
+    return FileResponse(
+        path=apk["path"],
+        media_type="application/vnd.android.package-archive",
+        filename="HomeLAN-Android.apk",
+    )
+
+
+@app.post("/api/setup/autostart")
+def api_setup_autostart(payload: AutoStartRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    if payload.action == "remove":
+        return remove_autostart()
+    return install_autostart()
+
+
+@app.get("/api/setup/download-suite")
+def api_download_suite(background_tasks: BackgroundTasks):
+    zip_path = create_suite_bundle_zip()
+
+    def _cleanup(p: Path) -> None:
+        p.unlink(missing_ok=True)
+
+    background_tasks.add_task(_cleanup, zip_path)
+    return FileResponse(
+        path=str(zip_path),
+        media_type="application/zip",
+        filename="homelan-suite.zip",
+    )
+
+
+@app.get("/api/setup/download/{script_name}")
+def api_download_script(script_name: str):
+    allowed = {
+        "windows-setup": (BASE_DIR / "scripts" / "setup-windows.ps1", "setup-windows.ps1"),
+        "linux-setup": (BASE_DIR / "scripts" / "setup-linux.sh", "setup-linux.sh"),
+        "windows-start": (BASE_DIR / "start-windows.bat", "start-windows.bat"),
+        "linux-start": (BASE_DIR / "start-linux.sh", "start-linux.sh"),
+        "router-guide": (BASE_DIR / "docs" / "ROUTER-AND-NETWORK-GUIDE.md", "ROUTER-AND-NETWORK-GUIDE.md"),
+    }
+    if script_name not in allowed:
+        raise HTTPException(status_code=404, detail="Unknown setup file")
+    fp, fname = allowed[script_name]
+    if not fp.exists():
+        raise HTTPException(status_code=404, detail=f"File missing: {fname}")
+    return FileResponse(path=str(fp), filename=fname)
+
+
+@app.get("/manifest.webmanifest")
+def serve_manifest():
+    return JSONResponse(
+        content={
+            "name": "HomeLAN Suite",
+            "short_name": "HomeLAN",
+            "description": "Non-Invasive Home Storage Pool, File Manager, Media Server & Wake-on-LAN",
+            "start_url": "/",
+            "display": "standalone",
+            "background_color": "#f5f6f8",
+            "theme_color": "#4e6b88",
+            "icons": [
+                {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"}
+            ],
+        },
+        media_type="application/manifest+json",
+    )
+
+
+# -------------------- File Operations --------------------
+
+@app.get("/api/files/list")
+def api_files_list(
+    root_id: str = Query(...),
+    rel_path: str = Query(""),
+    show_hidden: bool | None = Query(None),
+) -> dict[str, Any]:
+    if is_android_root(root_id):
+        return android_list_directory(root_id, rel_path, show_hidden=show_hidden)
+    if is_cloud_root(root_id):
+        return cloud_list_directory(root_id, rel_path, show_hidden=show_hidden)
+    try:
+        return list_directory(root_id, rel_path, show_hidden=show_hidden)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.get("/api/files/search")
+def api_files_search(
+    root_id: str = Query(...),
+    q: str = Query(...),
+    rel_path: str = Query(""),
+) -> dict[str, Any]:
+    if is_android_root(root_id):
+        return {"results": android_search_files(root_id, q, rel_path=rel_path)}
+    if is_cloud_root(root_id):
+        return {"results": cloud_search_files(root_id, q, rel_path=rel_path)}
+    try:
+        return {"results": search_files(root_id, q, rel_path=rel_path)}
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/files/stream")
+def api_files_stream(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    root_id: str = Query(...),
+    rel_path: str = Query(...),
+    download: bool = Query(False),
+):
+    if is_android_root(root_id):
+        return android_stream_response(root_id, rel_path, request, background_tasks, download=download)
+    if is_cloud_root(root_id):
+        return cloud_stream_response(root_id, rel_path, request, background_tasks, download=download, resolve_local_fn=safe_resolve)
+    try:
+        _, target = safe_resolve(root_id, rel_path)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return build_range_stream_response(target, request, download=download)
+
+
+@app.get("/api/files/text")
+def api_files_text(
+    root_id: str = Query(...),
+    rel_path: str = Query(...),
+    max_bytes: int = Query(1_500_000),
+) -> dict[str, Any]:
+    if is_android_root(root_id):
+        return android_read_text(root_id, rel_path, max_bytes=max_bytes)
+    if is_cloud_root(root_id):
+        return cloud_read_text(root_id, rel_path, max_bytes=max_bytes, resolve_local_fn=safe_resolve)
+    try:
+        _, target = safe_resolve(root_id, rel_path)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    size = target.stat().st_size
+    truncated = size > max_bytes
+    with open(target, "rb") as f:
+        raw = f.read(max_bytes)
+    text = raw.decode("utf-8", errors="replace")
+    return {"name": target.name, "size": size, "truncated": truncated, "content": text}
+
+
+@app.put("/api/files/text")
+def api_save_text(payload: SaveTextRequest) -> dict[str, Any]:
+    if is_android_root(payload.root_id):
+        return android_save_text(payload.root_id, payload.rel_path, payload.content)
+    if is_cloud_root(payload.root_id):
+        return cloud_save_text(payload.root_id, payload.rel_path, payload.content, resolve_local_fn=safe_resolve)
+    try:
+        _, target = safe_resolve(payload.root_id, payload.rel_path)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    target.write_text(payload.content, encoding="utf-8")
+    return {"status": "saved", "size": target.stat().st_size}
+
+
+@app.post("/api/files/upload")
+async def api_files_upload(
+    root_id: str = Form(...),
+    rel_path: str = Form(""),
+    relative_paths: list[str] | None = Form(None),
+    files: list[UploadFile] = File(...),
+) -> dict[str, Any]:
+    if is_android_root(root_id):
+        saved = await android_upload_files(root_id, rel_path, files, relative_paths=relative_paths)
+        return {"uploaded": saved, "count": len(saved)}
+    if is_cloud_root(root_id):
+        saved = await cloud_upload_files(root_id, rel_path, files, relative_paths=relative_paths)
+        return {"uploaded": saved, "count": len(saved)}
+    try:
+        saved = await save_uploaded_files(root_id, rel_path, files, relative_paths=relative_paths)
+        return {"uploaded": saved, "count": len(saved)}
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/files/mkdir")
+def api_mkdir(payload: MkdirRequest) -> dict[str, Any]:
+    if is_android_root(payload.root_id):
+        return android_mkdir(payload.root_id, payload.rel_path, payload.name)
+    if is_cloud_root(payload.root_id):
+        return cloud_mkdir(payload.root_id, payload.rel_path, payload.name)
+    try:
+        return create_folder(payload.root_id, payload.rel_path, payload.name)
+    except FileExistsError:
+        raise HTTPException(status_code=409, detail="Folder already exists")
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/files/rename")
+def api_rename(payload: RenameRequest) -> dict[str, Any]:
+    if is_android_root(payload.root_id):
+        return android_rename(payload.root_id, payload.rel_path, payload.new_name)
+    if is_cloud_root(payload.root_id):
+        return cloud_rename(payload.root_id, payload.rel_path, payload.new_name)
+    try:
+        return rename_item(payload.root_id, payload.rel_path, payload.new_name)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/files/delete")
+def api_delete(payload: DeleteRequest) -> dict[str, Any]:
+    if is_android_root(payload.root_id):
+        return android_delete(payload.root_id, payload.rel_paths)
+    if is_cloud_root(payload.root_id):
+        return cloud_delete(payload.root_id, payload.rel_paths)
+    try:
+        return delete_items(payload.root_id, payload.rel_paths)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/files/transfer")
+def api_transfer(payload: TransferRequest) -> dict[str, Any]:
+    if is_android_root(payload.src_root_id) or is_android_root(payload.dst_root_id):
+        return transfer_with_android(
+            payload.src_root_id,
+            payload.src_rel_paths,
+            payload.dst_root_id,
+            payload.dst_rel_path,
+            payload.mode,
+            safe_resolve,
+        )
+    if is_cloud_root(payload.src_root_id) or is_cloud_root(payload.dst_root_id):
+        return transfer_with_cloud(
+            payload.src_root_id,
+            payload.src_rel_paths,
+            payload.dst_root_id,
+            payload.dst_rel_path,
+            payload.mode,
+            safe_resolve,
+        )
+    try:
+        return copy_or_move_items(
+            payload.src_root_id,
+            payload.src_rel_paths,
+            payload.dst_root_id,
+            payload.dst_rel_path,
+            mode=payload.mode,
+        )
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/files/batch-download")
+def api_batch_download(payload: BatchDownloadRequest, background_tasks: BackgroundTasks):
+    if is_android_root(payload.root_id):
+        tmp_zip = android_batch_zip_temp(payload.root_id, payload.rel_paths)
+    elif is_cloud_root(payload.root_id):
+        tmp_zip = cloud_batch_zip_temp(payload.root_id, payload.rel_paths)
+    else:
+        try:
+            tmp_zip = create_batch_zip_temp(payload.root_id, payload.rel_paths)
+        except (KeyError, PermissionError) as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    def _cleanup(p: Path) -> None:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    background_tasks.add_task(_cleanup, tmp_zip)
+    return FileResponse(
+        path=str(tmp_zip),
+        media_type="application/zip",
+        filename="homelan-download.zip",
+    )
+
+
+@app.post("/api/files/pull-from-peer")
+async def api_pull_from_peer(payload: CrossNodeCopyRequest) -> dict[str, Any]:
+    """Stream a file directly over LAN from another HomeLAN peer into a local drive/folder."""
+    try:
+        base_url = discovery_service.get_peer_base_url(payload.src_node_id)
+        if not base_url:
+            raise ValueError("Source must be a remote peer")
+        _, dst_dir = safe_resolve(payload.dst_root_id, payload.dst_rel_path)
+    except (KeyError, ValueError, PermissionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not dst_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Destination folder not found")
+
+    filename = Path(payload.src_rel_path).name or "pulled_file"
+    dst_file = dst_dir / filename
+    if dst_file.exists():
+        stem, suf = dst_file.stem, dst_file.suffix
+        i = 1
+        while (dst_dir / f"{stem} ({i}){suf}").exists():
+            i += 1
+        dst_file = dst_dir / f"{stem} ({i}){suf}"
+
+    total = 0
+    async with httpx.AsyncClient(timeout=None) as client:
+        async with client.stream(
+            "GET",
+            f"{base_url}/api/files/stream",
+            params={"root_id": payload.src_root_id, "rel_path": payload.src_rel_path, "download": "true"},
+        ) as resp:
+            if resp.status_code >= 400:
+                raise HTTPException(status_code=resp.status_code, detail="Failed to stream file from remote peer")
+            with open(dst_file, "wb") as f:
+                async for chunk in resp.aiter_bytes(chunk_size=1024 * 1024):
+                    f.write(chunk)
+                    total += len(chunk)
+
+    return {"status": "copied", "file": dst_file.name, "size": total}
+
+
+# -------------------- Archives --------------------
+
+@app.get("/api/archives/list")
+def api_archive_list(root_id: str = Query(...), rel_path: str = Query(...)) -> dict[str, Any]:
+    try:
+        _, target = safe_resolve(root_id, rel_path)
+        entries = list_archive_entries(target)
+        return {"name": target.name, "entries": entries, "count": len(entries)}
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/archives/extract")
+def api_archive_extract(payload: ExtractArchiveRequest) -> dict[str, Any]:
+    try:
+        _, archive_file = safe_resolve(payload.root_id, payload.rel_path)
+        parent_str = str(Path(payload.rel_path).parent).replace("\\", "/")
+        if parent_str == ".":
+            parent_str = ""
+        _, base_dest = safe_resolve(
+            payload.root_id,
+            payload.dest_rel_path if payload.dest_rel_path else parent_str,
+        )
+        folder_name = archive_file.name
+        for compound in (".tar.gz", ".tar.bz2", ".tar.xz"):
+            if folder_name.lower().endswith(compound):
+                folder_name = folder_name[: -len(compound)]
+                break
+        else:
+            folder_name = archive_file.stem
+        dest_dir = base_dest / folder_name if payload.into_subfolder else base_dest
+        return extract_archive(archive_file, dest_dir, password=payload.password)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/archives/compress")
+def api_archive_compress(payload: CompressArchiveRequest) -> dict[str, Any]:
+    try:
+        sources = [safe_resolve(payload.root_id, rp)[1] for rp in payload.rel_paths]
+        _, dest_dir = safe_resolve(payload.root_id, payload.dest_rel_path)
+        clean_name = Path(payload.archive_name.strip()).name
+        ext_map = {"zip": ".zip", "tar.gz": ".tar.gz", "tar.xz": ".tar.xz", "7z": ".7z"}
+        ext = ext_map.get(payload.format.lower(), ".zip")
+        if not clean_name.lower().endswith(ext):
+            clean_name += ext
+        out_path = dest_dir / clean_name
+        return create_archive(sources, out_path, fmt=payload.format)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Media Scanner --------------------
+
+@app.get("/api/media/scan")
+def api_media_scan(
+    root_id: str = Query(...),
+    rel_path: str = Query(""),
+    media_type: str = Query("all"),
+    limit: int = Query(240),
+) -> dict[str, Any]:
+    try:
+        items = scan_media_items(root_id, rel_path=rel_path, media_type=media_type, limit=min(limit, 500))
+        return {"items": items, "count": len(items)}
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+# -------------------- Seamless Peer Proxy --------------------
+
+@app.api_route("/api/peer/{node_id}/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def api_peer_proxy(node_id: str, subpath: str, request: Request):
+    """
+    Transparently proxy API calls to another online HomeLAN peer on the LAN so any
+    browser/iPad/Android can manage every PC from one single portal without CORS issues.
+    """
+    try:
+        base_url = discovery_service.get_peer_base_url(node_id)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if not base_url:
+        raise HTTPException(status_code=400, detail="Use local API directly for local node")
+
+    target_url = f"{base_url}/api/{subpath}"
+    forward_headers = {}
+    for hdr in ("content-type", "range", "accept"):
+        if hdr in request.headers:
+            forward_headers[hdr] = request.headers[hdr]
+
+    is_stream = subpath.startswith("files/stream") or subpath.startswith("files/batch-download")
+
+    if is_stream:
+        client = httpx.AsyncClient(timeout=None)
+        body = await request.body() if request.method in ("POST", "PUT") else None
+        req = client.build_request(
+            request.method,
+            target_url,
+            params=request.query_params,
+            headers=forward_headers,
+            content=body,
+        )
+        upstream = await client.send(req, stream=True)
+
+        async def _stream_body():
+            try:
+                async for chunk in upstream.aiter_bytes(chunk_size=1024 * 1024):
+                    yield chunk
+            finally:
+                await upstream.aclose()
+                await client.aclose()
+
+        resp_headers = {}
+        for h in ("content-type", "content-length", "content-range", "accept-ranges", "content-disposition"):
+            if h in upstream.headers:
+                resp_headers[h] = upstream.headers[h]
+        return StreamingResponse(_stream_body(), status_code=upstream.status_code, headers=resp_headers)
+
+    body = await request.body()
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            upstream = await client.request(
+                request.method,
+                target_url,
+                params=request.query_params,
+                headers=forward_headers,
+                content=body,
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"Peer unreachable: {exc}") from exc
+
+    ct = upstream.headers.get("content-type", "application/json")
+    return Response(content=upstream.content, status_code=upstream.status_code, media_type=ct)
+
+
+# -------------------- Static Frontend --------------------
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index():
+    index_file = FRONTEND_DIR / "index.html"
+    if not index_file.exists():
+        return JSONResponse({"message": "HomeLAN Suite API running. Frontend not built yet."})
+    return FileResponse(str(index_file))
