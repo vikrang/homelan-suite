@@ -24,7 +24,15 @@
     selected: new Set(),
     clipboard: null, // { nodeId, rootId, items: [rel_path], mode: 'copy'|'move' }
     mediaFilter: "all",
+    mediaMode: "folders", // folders | albums | artists | genres | all | consolidate | drive
+    mediaContainerId: "lib",
+    mediaSearch: "",
     mediaItems: [],
+    mediaContainers: [],
+    dlnaStatus: null,
+    consDefaults: null,
+    consScanResult: null,
+    consSelectedIds: new Set(),
     previewGallery: [],
     previewIndex: -1,
     editingTextTarget: null,
@@ -807,22 +815,22 @@
   // ==================== Rich Previewer & Archive Inspector ====================
   async function openPreview(item, galleryList = []) {
     state.previewGallery = galleryList;
-    state.previewIndex = galleryList.findIndex((x) => x.rel_path === item.rel_path);
+    state.previewIndex = galleryList.findIndex((x) => (item.id && x.id === item.id) || x.rel_path === item.rel_path);
     state.editingTextTarget = null;
     state.activeComicNav = null;
     state.audioModalOpen = false;
 
     const modal = $("#previewModal");
     const body = $("#previewBody");
-    const url = directStreamUrl(state.activeRootId, item.rel_path, false);
-    const dlUrl = directStreamUrl(state.activeRootId, item.rel_path, true);
+    const url = item.stream_url || directStreamUrl(state.activeRootId, item.rel_path, false);
+    const dlUrl = item.stream_url || directStreamUrl(state.activeRootId, item.rel_path, true);
 
-    $("#previewTitle").textContent = item.name;
+    $("#previewTitle").textContent = item.title || item.name;
     $("#previewMeta").textContent = `${formatBytes(item.size)} • ${item.category.toUpperCase()}`;
     $("#btnPreviewDownload").href = dlUrl;
     $("#btnPreviewSaveText").classList.add("hidden");
-    const lowName = item.name.toLowerCase();
-    const isRunnable = [".py", ".bat", ".cmd", ".ps1", ".sh"].some((ext) => lowName.endsWith(ext));
+    const lowName = (item.name || "").toLowerCase();
+    const isRunnable = !item.stream_url && [".py", ".bat", ".cmd", ".ps1", ".sh"].some((ext) => lowName.endsWith(ext));
     const runBtn = $("#btnPreviewRunPy");
     runBtn.classList.toggle("hidden", !isRunnable);
     runBtn.textContent = lowName.endsWith(".py") ? "▶ Run Python" : "▶ Run Script";
@@ -835,7 +843,7 @@
     modal.classList.remove("hidden");
 
     if (item.category === "image") {
-      body.innerHTML = `<img src="${esc(url)}" alt="${esc(item.name)}" />`;
+      body.innerHTML = `<img src="${esc(url)}" alt="${esc(item.title || item.name)}" />`;
     } else if (item.category === "video") {
       const bgAudio = $("#globalAudio");
       if (bgAudio && !bgAudio.paused) bgAudio.pause();
@@ -850,7 +858,7 @@
         (x) => !x.is_dir && x.category === "audio"
       );
       const queue = audioOnly.length ? audioOnly : [item];
-      let idx = queue.findIndex((x) => x.rel_path === item.rel_path);
+      let idx = queue.findIndex((x) => (item.id && x.id === item.id) || x.rel_path === item.rel_path);
       if (idx < 0) {
         queue.unshift(item);
         idx = 0;
@@ -1110,7 +1118,10 @@
     return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(rem)}` : `${mins}:${pad(rem)}`;
   }
 
-  function audioStreamUrlFor(nodeId, rootId, relPath, download = false) {
+  function audioStreamUrlFor(nodeId, rootId, relPath, download = false, trackObj = null) {
+    if (trackObj && trackObj.stream_url) {
+      return trackObj.stream_url;
+    }
     const base = nodeId === "local" ? "/api" : `/api/peer/${encodeURIComponent(nodeId)}`;
     const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
     if (download) params.set("download", "true");
@@ -1136,10 +1147,15 @@
       ? `Track ${state.audioIndex + 1} of ${state.audioQueue.length}`
       : "1 Track";
 
+    const trackTitle = track ? (track.title || track.name) : "";
+    const metaSub = track
+      ? [track.artist, track.album, trackCountText, formatBytes(track.size)].filter(Boolean).join(" • ")
+      : "";
+
     // Sync Bottom Audio Bar
     if (track) {
-      $("#audioTitle").textContent = track.name;
-      $("#audioSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
+      $("#audioTitle").textContent = trackTitle;
+      $("#audioSub").textContent = metaSub;
     }
     const barPlay = $("#btnBarPlayPause");
     if (barPlay) barPlay.textContent = isPlaying ? "⏸" : "▶";
@@ -1157,11 +1173,19 @@
     // Sync Modal Player (if open)
     if (state.audioModalOpen && $("#mp3PlayerBox")) {
       if (track) {
-        $("#previewTitle").textContent = track.name;
+        $("#previewTitle").textContent = trackTitle;
         $("#previewMeta").textContent = `${formatBytes(track.size)} • AUDIO • ${trackCountText}`;
-        $("#btnPreviewDownload").href = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, true);
-        $("#mp3TrackTitle").textContent = track.name;
-        $("#mp3TrackSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
+        $("#btnPreviewDownload").href = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, true, track);
+        $("#mp3TrackTitle").textContent = trackTitle;
+        $("#mp3TrackSub").textContent = metaSub;
+        const disc = $("#mp3DiscArt");
+        if (disc) {
+          const desiredArt = track.art_url || "";
+          if (disc.dataset.artUrl !== desiredArt) {
+            disc.dataset.artUrl = desiredArt;
+            disc.innerHTML = desiredArt ? `<img src="${esc(desiredArt)}" alt="" />` : "🎵";
+          }
+        }
       }
       const mPlay = $("#btnMp3PlayPause");
       if (mPlay) mPlay.textContent = isPlaying ? "⏸ Pause" : "▶ Play";
@@ -1199,7 +1223,7 @@
 
     audio.volume = Math.max(0, Math.min(1, state.audioVolume / 100));
     audio.muted = !!state.audioMuted;
-    audio.src = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, false);
+    audio.src = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, false, track);
     audio.currentTime = 0;
 
     if (autoPlay) {
@@ -1306,17 +1330,18 @@
       ? `<div class="mp3-queue" id="mp3QueueList">
           ${state.audioQueue.map((t, i) => `
             <button type="button" class="mp3-queue-item ${i === state.audioIndex ? "active" : ""}" data-track-idx="${i}">
-              <span class="mp3-queue-name">${i + 1}. ${esc(t.name)}</span>
+              <span class="mp3-queue-name">${i + 1}. ${esc(t.title || t.name)}</span>
               <span class="muted">${formatBytes(t.size)}</span>
             </button>`).join("")}
         </div>`
       : "";
 
+    const artHtml = track.art_url ? `<img src="${esc(track.art_url)}" alt="" />` : "🎵";
     body.innerHTML = `
       <div id="mp3PlayerBox" class="mp3-player">
         <div class="mp3-header">
-          <div class="mp3-disc">🎵</div>
-          <h3 id="mp3TrackTitle" class="mp3-title">${esc(track.name)}</h3>
+          <div class="mp3-disc" id="mp3DiscArt" data-art-url="${esc(track.art_url || "")}">${artHtml}</div>
+          <h3 id="mp3TrackTitle" class="mp3-title">${esc(track.title || track.name)}</h3>
           <div id="mp3TrackSub" class="muted"></div>
         </div>
 
@@ -1883,8 +1908,321 @@
     }
   }
 
-  // ==================== Media Hub ====================
+  // ==================== Media Hub, DLNA Server & Cross-Drive Consolidator ====================
+  const MEDIA_MODE_ROOTS = {
+    folders: "lib",
+    albums: "music:albums",
+    artists: "music:artists",
+    genres: "music:genres",
+    all: "music:all",
+  };
+
   async function loadMediaHub() {
+    await loadDlnaStatus();
+    if (state.mediaMode === "drive") {
+      await loadDriveMediaScan();
+    } else if (state.mediaMode === "consolidate") {
+      await loadConsolidatorDefaults();
+    } else {
+      await loadMediaLibraryBrowse(state.mediaContainerId || MEDIA_MODE_ROOTS[state.mediaMode] || "lib");
+    }
+  }
+
+  function setMediaMode(mode) {
+    state.mediaMode = mode;
+    $$(".media-mode").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+    const isDrive = mode === "drive";
+    const isCons = mode === "consolidate";
+    $("#mediaLibraryControls")?.classList.toggle("hidden", isDrive || isCons);
+    $("#mediaDriveScanControls")?.classList.toggle("hidden", !isDrive);
+    $("#mediaConsolidatorPanel")?.classList.toggle("hidden", !isCons);
+    $("#mediaBreadcrumbs")?.classList.toggle("hidden", isDrive || isCons);
+    $("#mediaGrid")?.classList.toggle("hidden", isCons);
+
+    if (isCons) {
+      loadConsolidatorDefaults();
+    } else if (isDrive) {
+      loadDriveMediaScan();
+    } else {
+      state.mediaContainerId = MEDIA_MODE_ROOTS[mode] || "lib";
+      state.mediaSearch = "";
+      const si = $("#mediaSearchInput");
+      if (si) si.value = "";
+      loadMediaLibraryBrowse(state.mediaContainerId);
+    }
+  }
+
+  async function loadDlnaStatus() {
+    try {
+      const data = await apiFetch("/media/server/status");
+      state.dlnaStatus = data;
+      renderDlnaPanel(data);
+    } catch (e) {
+      const badge = $("#dlnaStatusBadge");
+      if (badge) badge.textContent = "Unavailable";
+      const statsLine = $("#dlnaStatsLine");
+      if (statsLine) statsLine.textContent = `Could not load media server status: ${e.message}`;
+    }
+  }
+
+  function renderDlnaPanel(data) {
+    if (!data) return;
+    const badge = $("#dlnaStatusBadge");
+    const ssdp = data.ssdp || {};
+    const stats = data.stats || {};
+    const urls = data.urls || {};
+
+    if (badge) {
+      if (!data.enabled) {
+        badge.textContent = "Disabled";
+        badge.className = "badge";
+      } else if (ssdp.running) {
+        badge.textContent = "UPnP / DLNA Live";
+        badge.className = "badge online";
+      } else {
+        badge.textContent = "Playlist Mode (UDP 1900 busy)";
+        badge.className = "badge warn";
+      }
+    }
+
+    const statsLine = $("#dlnaStatsLine");
+    if (statsLine) {
+      statsLine.textContent =
+        `${stats.audio || 0} audio • ${stats.video || 0} videos • ${stats.albums || 0} albums • ` +
+        `${stats.artists || 0} artists • ${stats.with_art || 0} with album art` +
+        (stats.scanning ? " (scanning…)" : "");
+    }
+
+    const enToggle = $("#dlnaEnabledToggle");
+    if (enToggle) enToggle.checked = !!data.enabled;
+    const pinToggle = $("#dlnaIncludePinnedToggle");
+    if (pinToggle) pinToggle.checked = !!data.include_pinned_shares;
+    const friendlyLbl = $("#dlnaFriendlyLabel");
+    if (friendlyLbl) friendlyLbl.textContent = data.effective_friendly_name || "HomeLAN Media";
+
+    const xspfIn = $("#dlnaXspfUrl");
+    const m3uIn = $("#dlnaM3uUrl");
+    if (xspfIn) xspfIn.value = urls.xspf_playlist || "";
+    if (m3uIn) m3uIn.value = urls.m3u_playlist || "";
+
+    const dlXspf = $("#btnDownloadXspf");
+    const dlM3u = $("#btnDownloadM3u");
+    if (dlXspf) dlXspf.href = `${apiBase()}/media/playlist.xspf?download=true`;
+    if (dlM3u) dlM3u.href = `${apiBase()}/media/playlist.m3u8?download=true`;
+
+    const ssdpInfo = $("#dlnaSsdpInfo");
+    if (ssdpInfo) {
+      if (ssdp.error) {
+        ssdpInfo.textContent = `⚠ ${ssdp.error}`;
+      } else if (ssdp.running) {
+        const ifCount = (ssdp.bound_interfaces || []).length;
+        const hits = ssdp.msearch_hits || 0;
+        ssdpInfo.textContent = `UDP 1900 on ${ifCount} interface(s)` + (hits ? ` • ${hits} VLC/DLNA probe(s)` : "");
+      } else {
+        ssdpInfo.textContent = "SSDP paused";
+      }
+    }
+
+    const fwHint = $("#dlnaFirewallHint");
+    if (fwHint) {
+      const port = state.nodeInfo?.port || 8095;
+      fwHint.innerHTML =
+        `Windows Firewall tip for VLC on other devices: allow <code>UDP 1900</code> &amp; <code>TCP ${port}</code> ` +
+        `(or run <code>scripts\\setup-windows.ps1</code> as Admin). Device XML: ` +
+        `<a href="${esc(urls.device_xml || "/dlna/device.xml")}" target="_blank" rel="noopener">${esc(urls.device_xml || "/dlna/device.xml")}</a>`;
+    }
+
+    const listEl = $("#dlnaLibrariesList");
+    if (!listEl) return;
+    const libs = data.libraries || [];
+    if (!libs.length) {
+      listEl.innerHTML = `<div class="muted" style="font-size:0.8rem;">No media folders added yet. Add <code>D:\\music</code> or <code>D:\\movies</code> above so VLC can browse them.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = libs
+      .map((lib) => {
+        const cid = `lib:${lib.id}`;
+        const xspf = `${apiBase()}/media/playlist.xspf?container_id=${encodeURIComponent(cid)}&download=true`;
+        const srcBadge = lib.source === "pinned"
+          ? `<span class="badge">Pinned Folder</span>`
+          : `<span class="badge">${esc((lib.media_type || "all").toUpperCase())}</span>`;
+        const rmBtn = lib.source === "library"
+          ? `<button type="button" class="btn btn-danger btn-sm" data-rm-mlib="${esc(lib.id)}" title="Remove from Media Server">✕</button>`
+          : "";
+        return `
+          <div class="dlna-lib-row">
+            <div class="dlna-lib-meta">
+              <div class="dlna-lib-name">${esc(lib.name)} ${srcBadge}</div>
+              <div class="dlna-lib-path" title="${esc(lib.path)}">${esc(lib.path)}</div>
+            </div>
+            <div class="action-group">
+              <button type="button" class="btn btn-ghost btn-sm" data-open-mlib="${esc(cid)}">Browse</button>
+              <a class="btn btn-ghost btn-sm" href="${esc(xspf)}" title="Download VLC XSPF playlist with album art">VLC .xspf</a>
+              ${rmBtn}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-open-mlib]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.mediaMode = "folders";
+        $$(".media-mode").forEach((b) => b.classList.toggle("active", b.dataset.mode === "folders"));
+        $("#mediaLibraryControls")?.classList.remove("hidden");
+        $("#mediaDriveScanControls")?.classList.add("hidden");
+        $("#mediaConsolidatorPanel")?.classList.add("hidden");
+        $("#mediaBreadcrumbs")?.classList.remove("hidden");
+        $("#mediaGrid")?.classList.remove("hidden");
+        loadMediaLibraryBrowse(btn.dataset.openMlib);
+      });
+    });
+
+    listEl.querySelectorAll("[data-rm-mlib]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        try {
+          await apiFetch(`/media/server/libraries/${encodeURIComponent(btn.dataset.rmMlib)}`, { method: "DELETE" });
+          toast("Removed folder from Media Server", "success");
+          await loadMediaHub();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+  }
+
+  async function loadMediaLibraryBrowse(containerId = "lib") {
+    state.mediaContainerId = containerId || "lib";
+    const grid = $("#mediaGrid");
+    if (!grid) return;
+    grid.innerHTML = `<div class="empty-state">Loading media library…</div>`;
+    try {
+      const params = new URLSearchParams({
+        container_id: state.mediaContainerId,
+        q: state.mediaSearch || "",
+        limit: "300",
+      });
+      const data = await apiFetch(`/media/library/browse?${params.toString()}`);
+      state.mediaContainers = data.containers || [];
+      state.mediaItems = data.items || [];
+
+      // Update current container VLC playlist links
+      const xspfBtn = $("#btnCurrentContainerXspf");
+      if (xspfBtn) {
+        xspfBtn.href = `${apiBase()}/media/playlist.xspf?container_id=${encodeURIComponent(state.mediaContainerId)}&download=true`;
+      }
+      const copyM3uBtn = $("#btnCopyContainerM3u");
+      if (copyM3uBtn) {
+        const lanBase = state.dlnaStatus?.urls?.lan_base || window.location.origin;
+        copyM3uBtn.dataset.vlcUrl = `${lanBase}/api/media/playlist.xspf?container_id=${encodeURIComponent(state.mediaContainerId)}`;
+      }
+
+      renderMediaBreadcrumbs(data.breadcrumbs || []);
+      renderLibraryMediaGrid();
+    } catch (e) {
+      grid.innerHTML = `<div class="empty-state">⚠️ ${esc(e.message)}</div>`;
+    }
+  }
+
+  function renderMediaBreadcrumbs(crumbs) {
+    const host = $("#mediaBreadcrumbs");
+    if (!host) return;
+    if (!crumbs.length) {
+      host.innerHTML = "";
+      return;
+    }
+    host.innerHTML = crumbs
+      .map((c, idx) => {
+        const isLast = idx === crumbs.length - 1;
+        return `
+          ${idx > 0 ? '<span class="media-crumb-sep">›</span>' : ""}
+          <button type="button" class="media-crumb ${isLast ? "active" : ""}" data-mcid="${esc(c.id)}">${esc(c.title)}</button>`;
+      })
+      .join("");
+    host.querySelectorAll(".media-crumb").forEach((btn) => {
+      btn.addEventListener("click", () => loadMediaLibraryBrowse(btn.dataset.mcid));
+    });
+  }
+
+  function renderLibraryMediaGrid() {
+    const grid = $("#mediaGrid");
+    if (!grid) return;
+    if (!state.mediaContainers.length && !state.mediaItems.length) {
+      const hasLibs = (state.dlnaStatus?.libraries || []).length > 0;
+      grid.innerHTML = hasLibs
+        ? `<div class="empty-state">No media items matched here. Try clicking <strong>↻ Rescan Libraries</strong> or switching category tabs.</div>`
+        : `<div class="empty-state">Add your music/movie folder (e.g., <code>D:\\music</code>) in the <strong>Media Server Folders</strong> panel above, or use <strong>📦 Consolidate Drives</strong> to gather media across all drives.</div>`;
+      return;
+    }
+
+    const folderCards = state.mediaContainers
+      .map((c) => {
+        const iconChar = c.upnp_class?.includes("musicAlbum")
+          ? "💿"
+          : c.upnp_class?.includes("musicArtist")
+            ? "🎤"
+            : c.upnp_class?.includes("musicGenre")
+              ? "🏷"
+              : "📁";
+        const poster = c.art_url
+          ? `<img loading="lazy" src="${esc(c.art_url)}" alt="${esc(c.title)}" />`
+          : `<span style="font-size:2.4rem;">${iconChar}</span>`;
+        const sub = c.subtitle || `${c.child_count} item(s)`;
+        const dlXspf = `${apiBase()}/media/playlist.xspf?container_id=${encodeURIComponent(c.id)}&download=true`;
+        return `
+          <div class="media-card is-folder" data-cid="${esc(c.id)}">
+            <div class="media-poster">
+              ${poster}
+              <span class="media-tag">${c.child_count}</span>
+              <a class="media-vlc-mini" href="${esc(dlXspf)}" title="Open this folder in VLC with album art" onclick="event.stopPropagation()">▶ VLC</a>
+            </div>
+            <div class="media-info">
+              <div class="media-title" title="${esc(c.title)}">${esc(c.title)}</div>
+              <div class="media-sub" title="${esc(sub)}">${esc(sub)}</div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    const itemCards = state.mediaItems
+      .map((m, idx) => {
+        const poster = m.art_url
+          ? `<img loading="lazy" src="${esc(m.art_url)}" alt="${esc(m.title || m.name)}" />`
+          : iconForCategory(m.category, false, 38);
+        const title = m.title || m.name;
+        const subParts = [];
+        if (m.artist && m.artist !== "Unknown Artist") subParts.push(m.artist);
+        if (m.album) subParts.push(m.album);
+        if (!subParts.length) subParts.push(formatBytes(m.size));
+        return `
+          <div class="media-card" data-midx="${idx}">
+            <div class="media-poster">
+              ${poster}
+              <span class="media-tag">${esc((m.ext || "").replace(".", "") || m.category)}</span>
+            </div>
+            <div class="media-info">
+              <div class="media-title" title="${esc(title)}">${esc(title)}</div>
+              <div class="media-sub" title="${esc(subParts.join(" • "))}">${esc(subParts.join(" • "))}</div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    grid.innerHTML = folderCards + itemCards;
+
+    grid.querySelectorAll(".media-card[data-cid]").forEach((card) => {
+      card.addEventListener("click", () => loadMediaLibraryBrowse(card.dataset.cid));
+    });
+    grid.querySelectorAll(".media-card[data-midx]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const idx = Number(card.dataset.midx);
+        const item = state.mediaItems[idx];
+        if (item) openPreview(item, state.mediaItems);
+      });
+    });
+  }
+
+  async function loadDriveMediaScan() {
     if (!state.activeRootId) {
       $("#mediaGrid").innerHTML = `<div class="empty-state">Select a drive in the sidebar to scan media.</div>`;
       return;
@@ -1936,6 +2274,251 @@
         if (item) openPreview(item, state.mediaItems);
       });
     });
+  }
+
+  // ---- Cross-Drive Media Consolidator (Move All Drives -> D:\music & D:\movies) ----
+  async function loadConsolidatorDefaults() {
+    try {
+      const data = await apiFetch("/media/consolidate/defaults");
+      state.consDefaults = data;
+      const musicIn = $("#consMusicDest");
+      const moviesIn = $("#consMoviesDest");
+      if (musicIn && !musicIn.value.trim()) musicIn.value = data.music_dest || "D:\\music";
+      if (moviesIn && !moviesIn.value.trim()) moviesIn.value = data.movies_dest || "D:\\movies";
+      const pinIn = $("#consPinInput");
+      if (pinIn && !pinIn.value) pinIn.value = sessionStorage.getItem("hl_pin") || "";
+
+      const spaceNote = $("#consDestSpaceNote");
+      if (spaceNote) {
+        const freeTxt = data.dest_free_bytes ? `${formatBytes(data.dest_free_bytes)} free on destination drive` : "";
+        const movTxt = data.movies_exists ? "movies folder exists" : "movies folder will be created automatically";
+        spaceNote.textContent = [freeTxt, movTxt].filter(Boolean).join(" • ");
+      }
+
+      const host = $("#consDrivesChecks");
+      if (host) {
+        const drives = data.drives || [];
+        if (!drives.length) {
+          host.innerHTML = `<strong style="font-size:0.82rem;">Source Drives:</strong> <span class="muted">No local drives detected</span>`;
+        } else {
+          host.innerHTML =
+            `<strong style="font-size:0.82rem;">Source Drives:</strong>` +
+            drives
+              .map(
+                (d) => `
+                  <label class="toggle-chip">
+                    <input type="checkbox" class="cons-drive-chk" value="${esc(d.id)}" checked />
+                    <span>${esc(d.name)}</span>
+                  </label>`
+              )
+              .join("");
+        }
+      }
+    } catch (err) {
+      toast(`Could not load consolidator defaults: ${err.message}`, "error");
+    }
+  }
+
+  async function runConsolidateScan() {
+    const btn = $("#btnRunConsScan");
+    const srcIds = $$(".cons-drive-chk:checked").map((el) => el.value);
+    if (!srcIds.length) {
+      toast("Select at least one source drive to scan.", "error");
+      return;
+    }
+    const incAudio = $("#consIncAudio")?.checked ?? true;
+    const incVideo = $("#consIncVideo")?.checked ?? true;
+    if (!incAudio && !incVideo) {
+      toast("Enable Music and/or Movies to scan.", "error");
+      return;
+    }
+
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "⏳ Scanning drives…";
+    }
+    $("#consResultBanner")?.classList.add("hidden");
+
+    try {
+      const payload = {
+        source_root_ids: srcIds,
+        music_dest: $("#consMusicDest").value.trim(),
+        movies_dest: $("#consMoviesDest").value.trim(),
+        include_audio: incAudio,
+        include_video: incVideo,
+        min_audio_kb: Number($("#consMinAudioKb").value || 0),
+        min_video_mb: Number($("#consMinVideoMb").value || 0),
+        name_filter: $("#consNameFilter").value.trim(),
+        organize_mode: $("#consOrganizeMode").value,
+      };
+      const data = await apiFetch("/media/consolidate/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      state.consScanResult = data;
+      state.consSelectedIds = new Set((data.items || []).map((x) => x.id));
+      renderConsolidatePreview();
+      toast(`Found ${data.count} media file(s) (${data.audio_count} music, ${data.video_count} movies)`, "success");
+    } catch (err) {
+      toast(`Scan failed: ${err.message}`, "error");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🔍 Scan & Preview Matching Files";
+      }
+    }
+  }
+
+  function updateConsolidateSummary() {
+    const res = state.consScanResult;
+    if (!res) return;
+    const all = res.items || [];
+    const chosen = all.filter((x) => state.consSelectedIds.has(x.id));
+    const chosenBytes = chosen.reduce((acc, x) => acc + (x.size || 0), 0);
+    const chosenAudio = chosen.filter((x) => x.category === "audio").length;
+    const chosenVideo = chosen.filter((x) => x.category === "video").length;
+    const spaceWarn = res.dest_free_bytes && chosenBytes > res.dest_free_bytes
+      ? ` <strong style="color:var(--danger);">⚠ Exceeds free space (${formatBytes(res.dest_free_bytes)})!</strong>`
+      : res.dest_free_bytes
+        ? ` • Dest free: ${formatBytes(res.dest_free_bytes)}`
+        : "";
+    const truncNote = res.truncated ? " (capped at 2500 — narrow filter or run in batches)" : "";
+    const sumEl = $("#consSummaryText");
+    if (sumEl) {
+      sumEl.innerHTML =
+        `Selected <strong>${chosen.length}</strong> of ${all.length} file(s) ` +
+        `(🎵 ${chosenAudio} music, 🎬 ${chosenVideo} movies • <strong>${formatBytes(chosenBytes)}</strong>)` +
+        spaceWarn + esc(truncNote);
+    }
+    const execBtn = $("#btnExecuteConsolidate");
+    if (execBtn) {
+      const mode = $("#consExecMode")?.value || "move";
+      execBtn.textContent = `${mode === "copy" ? "📋 Copy" : "🚚 Move"} ${chosen.length} Selected File(s)`;
+      execBtn.disabled = chosen.length === 0;
+    }
+    const hdrChk = $("#consHeaderCheck");
+    if (hdrChk) hdrChk.checked = all.length > 0 && chosen.length === all.length;
+  }
+
+  function renderConsolidatePreview() {
+    const sec = $("#consPreviewSection");
+    const tbody = $("#consTableBody");
+    const res = state.consScanResult;
+    if (!sec || !tbody || !res) return;
+    sec.classList.remove("hidden");
+
+    const items = res.items || [];
+    if (!items.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center; padding:18px;">No matching media files found outside ${esc(res.music_dest)} and ${esc(res.movies_dest)}.</td></tr>`;
+      updateConsolidateSummary();
+      return;
+    }
+
+    tbody.innerHTML = items
+      .map((it) => {
+        const checked = state.consSelectedIds.has(it.id) ? "checked" : "";
+        const typeBadge = it.category === "audio"
+          ? `<span class="badge">🎵 Music</span>`
+          : `<span class="badge online">🎬 Movie</span>`;
+        const statusBadge = it.conflict === "same_size"
+          ? `<span class="badge warn">Duplicate</span>`
+          : it.conflict === "name_exists"
+            ? `<span class="badge warn">Name Exists</span>`
+            : `<span class="badge">Ready</span>`;
+        return `
+          <tr>
+            <td><input type="checkbox" class="cons-row-chk" data-id="${esc(it.id)}" ${checked} /></td>
+            <td>${typeBadge}</td>
+            <td>
+              <div><strong>${esc(it.name)}</strong></div>
+              <div class="cons-path-sub">${esc(it.src_path)}</div>
+            </td>
+            <td><div class="cons-path-sub">${esc(it.dst_path)}</div></td>
+            <td>${formatBytes(it.size)}</td>
+            <td>${statusBadge}</td>
+          </tr>`;
+      })
+      .join("");
+
+    tbody.querySelectorAll(".cons-row-chk").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        if (chk.checked) state.consSelectedIds.add(chk.dataset.id);
+        else state.consSelectedIds.delete(chk.dataset.id);
+        updateConsolidateSummary();
+      });
+    });
+
+    updateConsolidateSummary();
+  }
+
+  async function executeConsolidation() {
+    const res = state.consScanResult;
+    if (!res) return;
+    const chosen = (res.items || []).filter((x) => state.consSelectedIds.has(x.id));
+    if (!chosen.length) {
+      toast("Select at least one file to transfer.", "error");
+      return;
+    }
+    const pin = ($("#consPinInput")?.value || "").trim();
+    if (!pin) {
+      toast("Enter your Security PIN (default: 1234) to execute move/copy.", "error");
+      $("#consPinInput")?.focus();
+      return;
+    }
+    const mode = $("#consExecMode")?.value || "move";
+    const btn = $("#btnExecuteConsolidate");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = mode === "move" ? "⏳ Moving files…" : "⏳ Copying files…";
+    }
+
+    try {
+      const out = await apiFetch("/media/consolidate/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: chosen,
+          music_dest: res.music_dest,
+          movies_dest: res.movies_dest,
+          mode,
+          conflict_policy: $("#consConflictPolicy")?.value || "skip_same",
+          include_companions: $("#consIncludeCompanions")?.checked ?? true,
+          register_dlna_libraries: $("#consRegisterDlna")?.checked ?? true,
+          pin,
+        }),
+      });
+      sessionStorage.setItem("hl_pin", pin);
+
+      const banner = $("#consResultBanner");
+      if (banner) {
+        const errHtml = out.error_count
+          ? `<div style="margin-top:6px; color:var(--danger);">Errors (${out.error_count}): ${esc(out.errors.slice(0, 5).map((e) => `${e.file}: ${e.error}`).join(" | "))}</div>`
+          : "";
+        banner.innerHTML =
+          `<strong>✅ Completed (${esc(out.mode.toUpperCase())})!</strong> ` +
+          `Transferred <strong>${out.transferred_count}</strong> file(s) (${formatBytes(out.transferred_bytes)}), ` +
+          `skipped <strong>${out.skipped_count}</strong>, companion art/subtitles <strong>${out.companion_count}</strong>. ` +
+          `Music &amp; Movies folders are ready in <code>${esc(out.music_dest)}</code> and <code>${esc(out.movies_dest)}</code> and indexed for VLC/DLNA!` +
+          errHtml;
+        banner.classList.remove("hidden");
+      }
+      toast(`Transferred ${out.transferred_count} media file(s) and updated DLNA Media Server!`, "success");
+      await loadDlnaStatus();
+      // Remove successfully transferred items from current preview list
+      if (mode === "move" && out.transferred_count > 0) {
+        const movedSrcs = new Set((out.details_sample || []).filter((d) => d.status === "moved").map((d) => d.src));
+        if (movedSrcs.size) {
+          res.items = res.items.filter((x) => !movedSrcs.has(x.src_path));
+          state.consSelectedIds = new Set(res.items.map((x) => x.id));
+          renderConsolidatePreview();
+        }
+      }
+    } catch (err) {
+      toast(`Consolidation failed: ${err.message}`, "error");
+    } finally {
+      updateConsolidateSummary();
+    }
   }
 
   // ==================== Drives & Mounter Page ====================
@@ -3123,15 +3706,158 @@
       }
     });
 
-    // Media filter buttons
+    // Media Hub: DLNA Media Server, Categorized Browser & Consolidator events
+    $$(".media-mode").forEach((btn) => {
+      btn.addEventListener("click", () => setMediaMode(btn.dataset.mode));
+    });
+    $("#btnOpenConsolidator")?.addEventListener("click", () => setMediaMode("consolidate"));
+
     $$(".media-filter").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.mediaFilter = btn.dataset.type;
         $$(".media-filter").forEach((b) => b.classList.toggle("active", b === btn));
-        loadMediaHub();
+        loadDriveMediaScan();
       });
     });
-    $("#btnScanMedia").addEventListener("click", loadMediaHub);
+    $("#btnScanMedia")?.addEventListener("click", loadDriveMediaScan);
+
+    $("#btnRescanMediaServer")?.addEventListener("click", async () => {
+      const btn = $("#btnRescanMediaServer");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ Rescanning…"; }
+      try {
+        const res = await apiFetch("/media/server/rescan", { method: "POST" });
+        const st = res.stats || {};
+        toast(`Media Server rescanned: ${st.audio || 0} audio, ${st.video || 0} videos, ${st.with_art || 0} with album art`, "success");
+        await loadMediaHub();
+      } catch (err) {
+        toast(`Rescan failed: ${err.message}`, "error");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "↻ Rescan Libraries"; }
+      }
+    });
+
+    $("#dlnaEnabledToggle")?.addEventListener("change", async (e) => {
+      try {
+        const data = await apiFetch("/media/server/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: e.target.checked }),
+        });
+        state.dlnaStatus = data;
+        renderDlnaPanel(data);
+        toast(e.target.checked ? "UPnP / DLNA Media Server enabled for VLC" : "UPnP / DLNA auto-discovery paused", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    $("#dlnaIncludePinnedToggle")?.addEventListener("change", async (e) => {
+      try {
+        const data = await apiFetch("/media/server/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ include_pinned_shares: e.target.checked }),
+        });
+        state.dlnaStatus = data;
+        renderDlnaPanel(data);
+        if (state.mediaMode !== "drive" && state.mediaMode !== "consolidate") {
+          await loadMediaLibraryBrowse(state.mediaContainerId);
+        }
+        toast(e.target.checked ? "Pinned folders are now served over DLNA" : "Serving explicit Media Server folders only", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    $("#formAddMediaLib")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/media/server/libraries", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: $("#mediaLibName").value.trim(),
+            path: $("#mediaLibPath").value.trim(),
+            media_type: $("#mediaLibType").value,
+          }),
+        });
+        $("#mediaLibName").value = "";
+        $("#mediaLibPath").value = "";
+        toast("Folder added & indexed for VLC / DLNA!", "success");
+        await loadMediaHub();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    $$("[data-copy-input]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const inp = $("#" + btn.dataset.copyInput);
+        const val = inp?.value || "";
+        if (!val) return;
+        try {
+          await navigator.clipboard.writeText(val);
+          toast("Copied VLC stream URL to clipboard!", "success");
+        } catch (_) {
+          inp.select();
+          document.execCommand("copy");
+          toast("Copied VLC stream URL!", "success");
+        }
+      });
+    });
+
+    $("#btnCopyContainerM3u")?.addEventListener("click", async (e) => {
+      const url = e.currentTarget.dataset.vlcUrl || $("#dlnaXspfUrl")?.value || "";
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        toast("Copied folder VLC XSPF stream URL!", "success");
+      } catch (_) {
+        toast(url, "info");
+      }
+    });
+
+    let mediaSearchTimer = null;
+    $("#mediaSearchInput")?.addEventListener("input", (e) => {
+      clearTimeout(mediaSearchTimer);
+      mediaSearchTimer = setTimeout(() => {
+        state.mediaSearch = e.target.value.trim();
+        loadMediaLibraryBrowse(state.mediaContainerId);
+      }, 240);
+    });
+
+    // Cross-Drive Media Consolidator events
+    $("#formConsolidateScan")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      runConsolidateScan();
+    });
+    $("#consHeaderCheck")?.addEventListener("change", (e) => {
+      const items = state.consScanResult?.items || [];
+      if (e.target.checked) state.consSelectedIds = new Set(items.map((x) => x.id));
+      else state.consSelectedIds.clear();
+      renderConsolidatePreview();
+    });
+    $("#btnConsSelectAll")?.addEventListener("click", () => {
+      const items = state.consScanResult?.items || [];
+      state.consSelectedIds = new Set(items.map((x) => x.id));
+      renderConsolidatePreview();
+    });
+    $("#btnConsSelectAudio")?.addEventListener("click", () => {
+      const items = state.consScanResult?.items || [];
+      state.consSelectedIds = new Set(items.filter((x) => x.category === "audio").map((x) => x.id));
+      renderConsolidatePreview();
+    });
+    $("#btnConsSelectVideo")?.addEventListener("click", () => {
+      const items = state.consScanResult?.items || [];
+      state.consSelectedIds = new Set(items.filter((x) => x.category === "video").map((x) => x.id));
+      renderConsolidatePreview();
+    });
+    $("#btnConsSelectNone")?.addEventListener("click", () => {
+      state.consSelectedIds.clear();
+      renderConsolidatePreview();
+    });
+    $("#consExecMode")?.addEventListener("change", updateConsolidateSummary);
+    $("#btnExecuteConsolidate")?.addEventListener("click", executeConsolidation);
 
     // Pin & Mount forms
     $("#formPinShare").addEventListener("submit", async (e) => {

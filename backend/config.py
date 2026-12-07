@@ -102,11 +102,45 @@ def get_all_broadcast_addresses() -> list[str]:
     return sorted(bcasts)
 
 
+def get_all_active_ipv4_interfaces() -> list[dict[str, str]]:
+    """Return active non-loopback, non-link-local IPv4 interface addresses and netmasks."""
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    addrs = psutil.net_if_addrs()
+    stats = psutil.net_if_stats()
+    for name, addr_list in addrs.items():
+        if name in stats and not stats[name].isup:
+            continue
+        for a in addr_list:
+            if a.family == socket.AF_INET:
+                ip = a.address
+                if not ip or ip.startswith("127.") or ip.startswith("169.254.") or ip in seen:
+                    continue
+                seen.add(ip)
+                results.append({
+                    "interface": name,
+                    "ip": ip,
+                    "netmask": a.netmask or "255.255.255.0",
+                })
+    return results
+
+
+def _default_media_server(node_name: str = "") -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "friendly_name": "",
+        "udn": str(uuid.uuid4()),
+        "include_pinned_shares": True,
+        "libraries": [],  # [{"id": "mlib_...", "name": "Music", "path": "D:\\music", "media_type": "all|audio|video|image", "added_at": "..."}]
+    }
+
+
 def _default_state() -> dict[str, Any]:
     net = get_primary_network_info()
+    node_name = socket.gethostname()
     return {
         "node_id": str(uuid.uuid4())[:12],
-        "node_name": socket.gethostname(),
+        "node_name": node_name,
         "os": platform.system(),
         "os_version": platform.release(),
         "port": int(os.environ.get("HOMELAN_PORT", "8095")),
@@ -117,6 +151,7 @@ def _default_state() -> dict[str, Any]:
         "mac": net["mac"],
         "ip": net["ip"],
         "pinned_shares": [],  # [{"id": "...", "name": "...", "path": "..."}]
+        "media_server": _default_media_server(node_name),
         "android_devices": [],  # [{"id": "android_...", "name": "...", "mode": "ftp|adb", ...}]
         "cloud_drives": [],  # [{"id": "cloud_...", "name": "...", "provider": "gdrive|onedrive|mega|yandex|dropbox|webdav|...", "mode": "local|webdav|rclone", ...}]
         "known_devices": [],  # [{"id": "...", "name": "...", "ip": "...", "mac": "...", "port": 8095, "os": "...", "is_homelan": true, "last_seen": "..."}]
@@ -151,6 +186,17 @@ class StateManager:
                 defaults["node_name"] = socket.gethostname()
             if not defaults.get("node_id"):
                 defaults["node_id"] = str(uuid.uuid4())[:12]
+
+            # Normalize media_server section for existing state.json upgrades
+            ms_defaults = _default_media_server(defaults["node_name"])
+            ms_loaded = defaults.get("media_server")
+            if isinstance(ms_loaded, dict):
+                ms_defaults.update(ms_loaded)
+            if not ms_defaults.get("udn"):
+                ms_defaults["udn"] = str(uuid.uuid4())
+            if not isinstance(ms_defaults.get("libraries"), list):
+                ms_defaults["libraries"] = []
+            defaults["media_server"] = ms_defaults
 
             self.state = defaults
             self.save()
@@ -230,6 +276,119 @@ class StateManager:
                 self.save()
                 return True
             return False
+
+    # --- Media Server (UPnP / DLNA + Playlists) ---
+    def get_media_server_config(self) -> dict[str, Any]:
+        with _lock:
+            ms = self.state.setdefault("media_server", _default_media_server(self.state.get("node_name", "")))
+            if not ms.get("udn"):
+                ms["udn"] = str(uuid.uuid4())
+                self.save()
+            friendly = (ms.get("friendly_name") or "").strip() or f"HomeLAN Media ({self.state.get('node_name', 'PC')})"
+            return {
+                "enabled": bool(ms.get("enabled", True)),
+                "friendly_name": (ms.get("friendly_name") or "").strip(),
+                "effective_friendly_name": friendly,
+                "udn": ms["udn"],
+                "include_pinned_shares": bool(ms.get("include_pinned_shares", True)),
+                "libraries": [dict(lib) for lib in ms.get("libraries", [])],
+            }
+
+    def update_media_server_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with _lock:
+            ms = self.state.setdefault("media_server", _default_media_server(self.state.get("node_name", "")))
+            if "enabled" in updates and updates["enabled"] is not None:
+                ms["enabled"] = bool(updates["enabled"])
+            if "friendly_name" in updates and updates["friendly_name"] is not None:
+                ms["friendly_name"] = str(updates["friendly_name"]).strip()
+            if "include_pinned_shares" in updates and updates["include_pinned_shares"] is not None:
+                ms["include_pinned_shares"] = bool(updates["include_pinned_shares"])
+            self.save()
+            return self.get_media_server_config()
+
+    def list_media_libraries(self) -> list[dict[str, Any]]:
+        with _lock:
+            ms = self.state.setdefault("media_server", _default_media_server(self.state.get("node_name", "")))
+            return [dict(lib) for lib in ms.get("libraries", [])]
+
+    def add_media_library(self, name: str, path: str, media_type: str = "all") -> dict[str, Any]:
+        resolved = str(Path(path).expanduser().resolve())
+        if not os.path.isdir(resolved):
+            raise ValueError(f"Directory does not exist: {resolved}")
+        mtype = (media_type or "all").strip().lower()
+        if mtype not in ("all", "audio", "video", "image"):
+            mtype = "all"
+        with _lock:
+            ms = self.state.setdefault("media_server", _default_media_server(self.state.get("node_name", "")))
+            libs = ms.setdefault("libraries", [])
+            for existing in libs:
+                if os.path.normcase(existing.get("path", "")) == os.path.normcase(resolved):
+                    existing["name"] = name.strip() or existing["name"]
+                    existing["media_type"] = mtype
+                    self.save()
+                    return dict(existing)
+            item = {
+                "id": f"mlib_{uuid.uuid4().hex[:8]}",
+                "name": name.strip() or Path(resolved).name or resolved,
+                "path": resolved,
+                "media_type": mtype,
+                "added_at": _utc_now(),
+            }
+            libs.append(item)
+            self.save()
+            return dict(item)
+
+    def remove_media_library(self, lib_id: str) -> bool:
+        with _lock:
+            ms = self.state.setdefault("media_server", _default_media_server(self.state.get("node_name", "")))
+            libs = ms.get("libraries", [])
+            before = len(libs)
+            ms["libraries"] = [lib for lib in libs if lib.get("id") != lib_id]
+            if len(ms["libraries"]) != before:
+                self.save()
+                return True
+            return False
+
+    def get_effective_media_libraries(self) -> list[dict[str, Any]]:
+        """
+        Return all active media server library folders: explicit Media Server libraries
+        plus (when include_pinned_shares is enabled) any pinned folders not already added.
+        """
+        with _lock:
+            cfg = self.get_media_server_config()
+            result: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for lib in cfg["libraries"]:
+                p = lib.get("path", "")
+                if not p or not os.path.isdir(p):
+                    continue
+                norm = os.path.normcase(os.path.abspath(p))
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                result.append({
+                    **lib,
+                    "media_type": lib.get("media_type", "all"),
+                    "source": "library",
+                })
+            if cfg["include_pinned_shares"]:
+                for pin in self.state.get("pinned_shares", []):
+                    p = pin.get("path", "")
+                    if not p or not os.path.isdir(p):
+                        continue
+                    norm = os.path.normcase(os.path.abspath(p))
+                    if norm in seen:
+                        continue
+                    seen.add(norm)
+                    result.append({
+                        "id": pin["id"],
+                        "name": pin.get("name") or Path(p).name or p,
+                        "path": p,
+                        "media_type": "all",
+                        "added_at": pin.get("added_at", ""),
+                        "source": "pinned",
+                    })
+            return result
 
     # --- Paired Android Devices (FTP / ADB) ---
     def list_android_devices(self) -> list[dict[str, Any]]:

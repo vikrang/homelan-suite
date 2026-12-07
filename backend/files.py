@@ -9,10 +9,11 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator
+from urllib.parse import quote
 
 import aiofiles
 from fastapi import HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from .archives import is_archive_name
 from .config import state_manager
@@ -64,15 +65,37 @@ def classify_file(name: str, is_dir: bool) -> tuple[str, str]:
     else:
         cat = "other"
 
-    mime, _ = mimetypes.guess_type(name)
+    explicit_mimes = {
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".m4a": "audio/mp4",
+        ".aac": "audio/aac",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/opus",
+        ".wav": "audio/wav",
+        ".wma": "audio/x-ms-wma",
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mkv": "video/x-matroska",
+        ".webm": "video/webm",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+        ".wmv": "video/x-ms-wmv",
+        ".ts": "video/mp2t",
+        ".webp": "image/webp",
+        ".avif": "image/avif",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".jfif": "image/jpeg",
+        ".png": "image/png",
+        ".gif": "image/gif",
+        ".bmp": "image/bmp",
+    }
+    mime = explicit_mimes.get(ext)
     if not mime:
-        if ext == ".mkv":
-            mime = "video/x-matroska"
-        elif ext == ".webp":
-            mime = "image/webp"
-        elif ext == ".flac":
-            mime = "audio/flac"
-        elif cat == "text":
+        mime, _ = mimetypes.guess_type(name)
+    if not mime:
+        if cat == "text":
             mime = "text/plain; charset=utf-8"
         else:
             mime = "application/octet-stream"
@@ -204,22 +227,46 @@ def search_files(root_id: str, query: str, rel_path: str = "", limit: int = 120)
     return matches
 
 
-def build_range_stream_response(file_path: Path, request: Request, download: bool = False) -> StreamingResponse | FileResponse:
+def _safe_content_disposition(disposition: str, filename: str) -> str:
+    ascii_fallback = filename.encode("ascii", errors="ignore").decode("ascii").replace('"', "'").strip() or "media"
+    utf8_encoded = quote(filename, safe="")
+    return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_encoded}"
+
+
+def build_range_stream_response(
+    file_path: Path,
+    request: Request,
+    download: bool = False,
+    dlna_headers: bool = False,
+) -> StreamingResponse | FileResponse | Response:
     if not file_path.exists() or not file_path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
     file_size = file_path.stat().st_size
-    _, mime = classify_file(file_path.name, False)
+    cat, mime = classify_file(file_path.name, False)
     range_header = request.headers.get("range")
+    is_head = request.method.upper() == "HEAD"
 
     disposition = "attachment" if download else "inline"
-    safe_name = file_path.name.replace('"', "'")
+    cd_header = _safe_content_disposition(disposition, file_path.name)
+
+    extra_dlna: dict[str, str] = {}
+    if dlna_headers:
+        mode = "Interactive" if cat == "image" else "Streaming"
+        extra_dlna = {
+            "transferMode.dlna.org": mode,
+            "contentFeatures.dlna.org": "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000",
+        }
 
     if not range_header:
         headers = {
             "Accept-Ranges": "bytes",
-            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Content-Length": str(file_size),
+            "Content-Disposition": cd_header,
+            **extra_dlna,
         }
+        if is_head:
+            return Response(status_code=200, media_type=mime, headers=headers)
         return FileResponse(path=str(file_path), media_type=mime, headers=headers)
 
     # Parse HTTP Range: bytes=start-end
@@ -244,6 +291,16 @@ def build_range_stream_response(file_path: Path, request: Request, download: boo
 
     content_length = end - start + 1
 
+    headers = {
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Disposition": cd_header,
+        **extra_dlna,
+    }
+    if is_head:
+        return Response(status_code=206, media_type=mime, headers=headers)
+
     async def file_iterator() -> AsyncGenerator[bytes, None]:
         async with aiofiles.open(file_path, "rb") as f:
             await f.seek(start)
@@ -255,12 +312,6 @@ def build_range_stream_response(file_path: Path, request: Request, download: boo
                 remaining -= len(chunk)
                 yield chunk
 
-    headers = {
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(content_length),
-        "Content-Disposition": f'{disposition}; filename="{safe_name}"',
-    }
     return StreamingResponse(file_iterator(), status_code=206, media_type=mime, headers=headers)
 
 
