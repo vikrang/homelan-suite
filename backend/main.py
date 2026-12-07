@@ -85,8 +85,11 @@ from .setup_hub import (
     create_suite_bundle_zip,
     find_built_android_apk,
     get_autostart_status,
+    get_git_status,
     install_autostart,
     remove_autostart,
+    run_git_pull,
+    schedule_server_restart,
 )
 from .system_tools import (
     get_disk_health,
@@ -323,6 +326,13 @@ class ExecCommandRequest(BaseModel):
 class AutoStartRequest(BaseModel):
     action: str = "install"  # install | remove
     pin: str
+
+
+class UpdateRestartRequest(BaseModel):
+    pin: str
+    pull: bool = True
+    restart: bool = True
+    install_deps: bool = False
 
 
 class PrinterActionRequest(BaseModel):
@@ -840,6 +850,7 @@ def api_setup_status() -> dict[str, Any]:
     apk = find_built_android_apk()
     return {
         "autostart": get_autostart_status(),
+        "git": get_git_status(),
         "node": node,
         "lan_url": lan_url,
         "bundle_url": "/api/setup/download-suite",
@@ -867,6 +878,21 @@ def api_setup_autostart(payload: AutoStartRequest) -> dict[str, Any]:
     if payload.action == "remove":
         return remove_autostart()
     return install_autostart()
+
+
+@app.post("/api/setup/update-restart")
+def api_setup_update_restart(payload: UpdateRestartRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    result: dict[str, Any] = {"pull": None, "restart": None}
+    if payload.pull:
+        try:
+            result["pull"] = run_git_pull(install_deps=payload.install_deps)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.restart:
+        result["restart"] = schedule_server_restart(delay_sec=0.8)
+    return result
 
 
 @app.get("/api/setup/download-suite")

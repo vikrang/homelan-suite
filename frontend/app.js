@@ -3275,6 +3275,27 @@
           ? `Auto-start is active on <strong>${esc(data.node?.node_name || "this PC")}</strong> (<code>${esc(auto.path || "")}</code>).`
           : `Install automatic background startup on <strong>${esc(data.node?.node_name || "this PC")}</strong> (<code>${esc(auto.os || "")}</code> — works without Admin/root).`;
       }
+      const git = data.git || {};
+      const gitBadge = $("#setupGitBadge");
+      const gitInfo = $("#setupGitInfo");
+      if (gitBadge) {
+        if (git.is_git_repo && git.commit) {
+          gitBadge.textContent = `${git.branch || "main"} @ ${git.commit}${git.dirty ? " (modified)" : ""}`;
+          gitBadge.className = "badge badge-online";
+        } else if (git.is_git_repo) {
+          gitBadge.textContent = "Git Repo";
+          gitBadge.className = "badge";
+        } else {
+          gitBadge.textContent = "ZIP Install (no .git)";
+          gitBadge.className = "badge badge-offline";
+        }
+      }
+      if (gitInfo) {
+        const pcName = data.node?.node_name || "this PC";
+        gitInfo.innerHTML = git.is_git_repo
+          ? `Selected machine: <strong>${esc(pcName)}</strong>${git.commit_subject ? ` • Latest commit: <em>${esc(git.commit_subject)}</em>` : ""}. Uses your Security PIN below (default: <code>1234</code>).`
+          : `<strong>${esc(pcName)}</strong> was installed from a ZIP (not Git). Clone with <code>git clone</code> to enable 1-click <code>git pull</code> updates, or use <strong>Restart Server</strong>.`;
+      }
       const lanUrl = data.lan_url || window.location.origin;
       const urlEl = $("#setupLanUrl");
       if (urlEl) urlEl.textContent = lanUrl;
@@ -3392,6 +3413,88 @@
     };
     $("#btnInstallAutostart").addEventListener("click", () => handleAutostart("install"));
     $("#btnRemoveAutostart").addEventListener("click", () => handleAutostart("remove"));
+
+    const handleUpdateRestart = async (pull, restart, triggerBtn) => {
+      const pin = ($("#setupPinInput")?.value || "").trim() || sessionStorage.getItem("hl_pin") || "";
+      if (!pin) {
+        toast("Enter your Security PIN below (default: 1234)", "error");
+        $("#setupPinInput")?.focus();
+        return;
+      }
+      const installDeps = !!$("#setupUpdateInstallDeps")?.checked;
+      const outEl = $("#setupUpdateOut");
+      const origLabel = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = pull && restart ? "⏳ Pulling & Restarting…" : pull ? "⏳ Pulling…" : "⏳ Restarting…";
+      }
+      if (outEl) {
+        outEl.classList.remove("hidden");
+        outEl.textContent = pull ? "Running git pull on selected machine…" : "Scheduling server restart…";
+      }
+      try {
+        const res = await apiFetch("/setup/update-restart", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin, pull, restart, install_deps: installDeps }),
+        });
+        sessionStorage.setItem("hl_pin", pin);
+        const lines = [];
+        if (res.pull) {
+          lines.push(`[git pull] ${res.pull.status} (${res.pull.before_commit || "?"} -> ${res.pull.after_commit || "?"})`);
+          if (res.pull.output) lines.push(res.pull.output);
+          if (res.pull.deps_note) lines.push(res.pull.deps_note);
+        }
+        if (res.restart) {
+          lines.push(`[restart] ${res.restart.message || "Restarting…"} Waiting for server to come back online…`);
+        }
+        if (outEl) outEl.textContent = lines.join("\n");
+
+        if (restart) {
+          toast("Server is restarting… waiting for reconnect", "info");
+          const targetBase = apiBase();
+          const isLocalNode = state.activeNodeId === "local";
+          let reconnected = false;
+          for (let attempt = 0; attempt < 25; attempt++) {
+            await new Promise((r) => setTimeout(r, 1200));
+            try {
+              const probe = await fetch(`${targetBase}/setup/status`, { cache: "no-store" });
+              if (probe.ok) {
+                reconnected = true;
+                break;
+              }
+            } catch (_) {
+              // Still restarting
+            }
+          }
+          if (reconnected) {
+            if (outEl) outEl.textContent += "\n✅ Back online!";
+            toast("HomeLAN Suite is back online!", "success");
+            if (isLocalNode) {
+              window.location.reload();
+            } else {
+              await loadSetupView();
+            }
+          } else {
+            if (outEl) outEl.textContent += "\n⚠ Still starting up — click Refresh in a few seconds.";
+          }
+        } else {
+          toast(res.pull?.updated ? "Pulled latest updates from GitHub!" : "Already up to date!", "success");
+          await loadSetupView();
+        }
+      } catch (err) {
+        if (outEl) outEl.textContent = `Error: ${err.message}`;
+        toast(err.message, "error");
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origLabel;
+        }
+      }
+    };
+    $("#btnSetupPullRestart")?.addEventListener("click", (e) => handleUpdateRestart(true, true, e.currentTarget));
+    $("#btnSetupPullOnly")?.addEventListener("click", (e) => handleUpdateRestart(true, false, e.currentTarget));
+    $("#btnSetupRestartOnly")?.addEventListener("click", (e) => handleUpdateRestart(false, true, e.currentTarget));
 
     $("#btnSetupCopyUrl").addEventListener("click", async () => {
       const txt = $("#setupLanUrl")?.textContent || window.location.origin;
