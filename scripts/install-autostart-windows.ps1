@@ -44,12 +44,14 @@ if (-not (Test-Path $PythonExe)) {
 $RunnerExe = if (Test-Path $PythonwExe) { $PythonwExe } else { $PythonExe }
 
 # 2. Firewall rules (Private, Domain, Public so Wi-Fi profile switches never block your phone)
-Write-Host "`n[2/5] Configuring Windows Firewall (TCP $Port + UDP 8091)..." -ForegroundColor Yellow
+Write-Host "`n[2/5] Configuring Windows Firewall (TCP $Port + UDP 8091 + UDP 1900 UPnP/DLNA)..." -ForegroundColor Yellow
 Remove-NetFirewallRule -DisplayName "HomeLAN Suite Web UI" -ErrorAction SilentlyContinue | Out-Null
 Remove-NetFirewallRule -DisplayName "HomeLAN Suite Peer Discovery" -ErrorAction SilentlyContinue | Out-Null
+Remove-NetFirewallRule -DisplayName "HomeLAN Suite UPnP SSDP" -ErrorAction SilentlyContinue | Out-Null
 New-NetFirewallRule -DisplayName "HomeLAN Suite Web UI" -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Any -Action Allow | Out-Null
 New-NetFirewallRule -DisplayName "HomeLAN Suite Peer Discovery" -Direction Inbound -Protocol UDP -LocalPort 8091 -Profile Any -Action Allow | Out-Null
-Write-Host "  OK: Firewall open for HomeLAN Suite on port $Port & UDP 8091." -ForegroundColor Green
+New-NetFirewallRule -DisplayName "HomeLAN Suite UPnP SSDP" -Direction Inbound -Protocol UDP -LocalPort 1900 -Profile Any -Action Allow | Out-Null
+Write-Host "  OK: Firewall open for HomeLAN Suite on port $Port, UDP 8091 & UDP 1900 (UPnP/DLNA)." -ForegroundColor Green
 
 # 3. Enable WOL on active Ethernet adapters + Disable Fast Startup
 Write-Host "`n[3/5] Enabling Wake-on-LAN & disabling Windows Fast Startup..." -ForegroundColor Yellow
@@ -89,8 +91,13 @@ Register-ScheduledTask `
 
 Write-Host "  OK: Task '$TaskName' registered (runs at boot BEFORE Windows login)." -ForegroundColor Green
 
-# 5. Start immediately & verify
-Write-Host "`n[5/5] Starting HomeLAN Suite now and verifying..." -ForegroundColor Yellow
+# 5. Restart cleanly & verify
+Write-Host "`n[5/5] Restarting HomeLAN Suite now and verifying..." -ForegroundColor Yellow
+Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'backend\.(boot_supervisor|run)' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Seconds 1
 Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 
 $ok = $false

@@ -9,7 +9,7 @@
   <title>HomeLAN Suite — Storage Pool, Media & WOL</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261207a" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -77,8 +77,13 @@
 
     <!-- Main Workspace -->
     <div class="workspace">
+      <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
       <!-- Sidebar -->
       <aside id="sidebar" class="sidebar">
+        <div class="sidebar-mobile-header mobile-only">
+          <span class="sidebar-mobile-title">Machines &amp; Drives</span>
+          <button id="btnCloseSidebar" class="icon-btn" title="Close Sidebar" aria-label="Close Sidebar">✕</button>
+        </div>
         <div class="sidebar-section">
           <div class="sidebar-heading">
             <span>LAN Machines</span>
@@ -140,9 +145,26 @@
                   <option value="type">Type</option>
                 </select>
                 <button id="btnSortDir" class="nav-arrow-btn" title="Toggle Ascending / Descending">▲</button>
-                <div class="seg-group">
-                  <button id="btnViewGrid" class="seg-btn active" title="Grid View">⊞</button>
-                  <button id="btnViewList" class="seg-btn" title="List View">☰</button>
+                <div class="seg-group" role="group" aria-label="View Mode">
+                  <button id="btnViewGrid" class="seg-btn active" title="Grid View">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  </button>
+                  <button id="btnViewThumbs" class="seg-btn" title="Thumbnail View">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>
+                  </button>
+                  <button id="btnViewList" class="seg-btn" title="List View">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>
+                  </button>
+                </div>
+                <div class="seg-group layout-toggles" role="group" aria-label="Explorer Panes">
+                  <button id="btnToggleTree" class="seg-btn" title="Toggle Folder Tree View">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v12"/><path d="M6 9h6"/><path d="M6 15h6"/><rect x="12" y="6" width="9" height="5" rx="1.2"/><rect x="12" y="13" width="9" height="5" rx="1.2"/></svg>
+                    <span class="seg-lbl">Tree</span>
+                  </button>
+                  <button id="btnToggleTwin" class="seg-btn" title="Toggle Twin Pane View">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+                    <span class="seg-lbl">Twin</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -182,15 +204,56 @@
           <input id="fileUploadInput" type="file" multiple hidden />
           <input id="folderUploadInput" type="file" webkitdirectory directory multiple hidden />
 
-          <div id="fileDropZone" class="file-canvas">
-            <div id="dropOverlay" class="drop-overlay hidden">
-              <div class="drop-card">
-                <div class="drop-icon">⬆</div>
-                <h3>Drop files or folders to upload</h3>
-                <p>Transfers directly over your local gigabit LAN</p>
+          <div class="explorer-body" id="explorerBody">
+            <!-- Collapsible Folder Tree Pane -->
+            <aside id="folderTreePane" class="tree-pane hidden" aria-label="Folder Tree">
+              <div class="tree-pane-header">
+                <span id="treeRootLabel" class="tree-root-title">Folder Tree</span>
+                <button id="btnRefreshTree" class="mini-btn" title="Refresh Folder Tree">↻</button>
+              </div>
+              <div id="folderTreeContent" class="tree-content"></div>
+            </aside>
+
+            <!-- Single or Twin File Explorer Panes -->
+            <div id="explorerPanes" class="explorer-panes">
+              <div id="paneLeft" class="explorer-pane active-pane" data-pane="left">
+                <div class="pane-header-bar twin-only">
+                  <span class="pane-badge">Left</span>
+                  <span id="paneLeftPath" class="pane-path-label muted">—</span>
+                  <div class="pane-quick-btns">
+                    <button id="btnCopyToRight" class="mini-btn" title="Copy selected items to Right Pane">Copy →</button>
+                    <button id="btnMoveToRight" class="mini-btn" title="Move selected items to Right Pane">Move →</button>
+                  </div>
+                </div>
+                <div id="fileDropZone" class="file-canvas">
+                  <div id="dropOverlay" class="drop-overlay hidden">
+                    <div class="drop-card">
+                      <div class="drop-icon">⬆</div>
+                      <h3>Drop files or folders to upload</h3>
+                      <p>Transfers directly over your local gigabit LAN</p>
+                    </div>
+                  </div>
+                  <div id="fileListContainer" class="file-grid"></div>
+                </div>
+              </div>
+
+              <div id="paneRight" class="explorer-pane hidden" data-pane="right">
+                <div class="pane-header-bar">
+                  <span class="pane-badge">Right</span>
+                  <select id="rightDriveSelect" class="select-ctrl pane-drive-select" title="Drive for Right Pane"></select>
+                  <button id="btnRightUp" class="mini-btn" title="Parent folder">↑</button>
+                  <button id="btnRightRefresh" class="mini-btn" title="Refresh Right Pane">↻</button>
+                  <div class="pane-quick-btns">
+                    <button id="btnCopyToLeft" class="mini-btn" title="Copy selected items to Left Pane">← Copy</button>
+                    <button id="btnMoveToLeft" class="mini-btn" title="Move selected items to Left Pane">← Move</button>
+                  </div>
+                </div>
+                <div id="rightBreadcrumbs" class="pane-breadcrumbs"></div>
+                <div id="rightFileCanvas" class="file-canvas">
+                  <div id="rightFileListContainer" class="file-grid"></div>
+                </div>
               </div>
             </div>
-            <div id="fileListContainer" class="file-grid"></div>
           </div>
         </section>
 
@@ -198,20 +261,23 @@
         <section id="view-media" class="view">
           <div class="section-header">
             <div>
-              <h2>Media Hub</h2>
-              <p class="muted">Instant HTTP range streaming for desktop, Android &amp; iPad — zero formatting required.</p>
+              <h2>Media Hub &amp; Music Playlist</h2>
+              <p class="muted">Browse music albums with cover art, play full playlists, or stream videos &amp; photos over LAN.</p>
             </div>
             <div class="action-group">
               <div class="seg-group">
-                <button class="seg-btn media-filter active" data-type="all">All</button>
+                <button class="seg-btn media-filter active" data-type="albums">🎵 Albums</button>
+                <button class="seg-btn media-filter" data-type="all">All</button>
                 <button class="seg-btn media-filter" data-type="video">Videos</button>
                 <button class="seg-btn media-filter" data-type="audio">Audio</button>
                 <button class="seg-btn media-filter" data-type="image">Photos</button>
               </div>
-              <button id="btnScanMedia" class="btn btn-primary">↻ Scan Selected Drive</button>
+              <button id="btnScanMedia" class="btn btn-primary">↻ Rescan</button>
               <a id="btnOpenJellyfin" class="btn btn-accent hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
             </div>
           </div>
+          <div id="mediaAlbumsToolbar" class="albums-toolbar hidden"></div>
+          <div id="mediaAlbumDetail" class="album-detail hidden"></div>
           <div id="mediaGrid" class="media-grid"></div>
         </section>
 
@@ -520,19 +586,38 @@
     </div>
 
     <!-- Mobile Bottom Bar -->
-    <nav class="mobile-bottom-nav">
-      <button class="mnav-btn active" data-view="files">Files</button>
-      <button class="mnav-btn" data-view="media">Media</button>
-      <button class="mnav-btn" data-view="drives">Drives</button>
-      <button class="mnav-btn" data-view="cloud">Cloud</button>
-      <button class="mnav-btn" data-view="devices">WOL</button>
-      <button class="mnav-btn" data-view="setup">Install</button>
+    <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
+      <button class="mnav-btn active" data-view="files">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span>Files</span>
+      </button>
+      <button class="mnav-btn" data-view="media">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        <span>Media</span>
+      </button>
+      <button class="mnav-btn" data-view="drives">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+        <span>Drives</span>
+      </button>
+      <button class="mnav-btn" data-view="cloud">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+        <span>Cloud</span>
+      </button>
+      <button class="mnav-btn" data-view="devices">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        <span>WOL</span>
+      </button>
+      <button class="mnav-btn" data-view="setup">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Install</span>
+      </button>
     </nav>
   </div>
 
   <!-- Persistent Bottom Audio Bar (single shared audio engine) -->
-  <audio id="globalAudio" preload="metadata"></audio>
+  <audio id="globalAudio" preload="metadata" crossorigin="anonymous"></audio>
   <div id="audioBar" class="audio-bar hidden">
+    <div id="audioBarArt" class="audio-bar-art">🎵</div>
     <div class="audio-meta">
       <strong id="audioTitle">—</strong>
       <span id="audioSub" class="muted">—</span>
@@ -580,6 +665,7 @@
           <button id="btnPreviewRunPy" class="btn btn-success hidden">▶ Run Script</button>
           <button id="btnPreviewSaveText" class="btn btn-primary hidden">Save Changes</button>
           <button id="btnPreviewExpand" class="btn btn-ghost" title="Toggle Fullscreen Preview">⛶ Fullscreen</button>
+          <button id="btnPreviewOpenWith" class="btn btn-ghost hidden" title="Open with an installed desktop app">↗ Open With…</button>
           <a id="btnPreviewDownload" class="btn btn-ghost" download>Download</a>
           <button class="icon-btn" data-close="previewModal">✕</button>
         </div>
@@ -600,9 +686,12 @@
     </div>
   </div>
 
+  <!-- Custom File Manager Context Menu -->
+  <div id="contextMenu" class="ctx-menu hidden" role="menu" aria-label="File Actions"></div>
+
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261207a"></script>
 </body>
 </html>

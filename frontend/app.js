@@ -12,19 +12,52 @@
     drives: [],
     activeRootId: "",
     currentRelPath: "",
+    currentRootPath: "",
+    currentFullPath: "",
+    lastSelectedRel: null,
     breadcrumbs: [],
     items: [],
     searchMode: false,
     searchQuery: "",
     viewMode: localStorage.getItem("hl_viewMode") || "grid",
+    showTree: localStorage.getItem("hl_showTree") === "1",
+    twinPane: localStorage.getItem("hl_twinPane") === "1",
+    activePane: "left",
+    treeRootId: "",
+    treeExpanded: new Set([""]),
+    treeChildren: new Map(),
+    rightPane: {
+      rootId: "",
+      relPath: "",
+      breadcrumbs: [],
+      items: [],
+      selected: new Set(),
+    },
+    previewCurrentItem: null,
     sortBy: "name",
     sortDir: "asc",
     navHistory: [], // [{ nodeId, rootId, relPath }]
     navIndex: -1,
     selected: new Set(),
     clipboard: null, // { nodeId, rootId, items: [rel_path], mode: 'copy'|'move' }
-    mediaFilter: "all",
+    mediaFilter: "albums",
     mediaItems: [],
+    mediaAlbums: [],
+    mediaAlbumCategories: [],
+    mediaArtists: [],
+    mediaMissingArtCount: 0,
+    mediaBrowseMode: "albums", // "albums" | "artists" | "songs" | "playlists"
+    mediaAlbumCategory: "all",
+    mediaAlbumSearch: "",
+    activeAlbumId: null,
+    activeArtistName: null,
+    activeArtistAlbumKey: null,
+    activePlaylistId: null,
+    playlists: [],
+    favorites: [],
+    favoritesPlaylist: null,
+    favoritesSet: new Set(),
+    mediaAlbumsAutoSelected: false,
     previewGallery: [],
     previewIndex: -1,
     editingTextTarget: null,
@@ -35,6 +68,18 @@
     audioLoop: "next", // "next" (auto-advance) | "one" (repeat track) | "off"
     audioModalOpen: false,
     audioMinimizing: false,
+    audioLargeCover: false,
+    audioEqOpen: false,
+    audioEqPreset: localStorage.getItem("hl_eq_preset") || "flat",
+    audioEqGains: (() => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem("hl_eq_gains") || "null");
+        if (Array.isArray(parsed) && parsed.length === 5) return parsed.map(Number);
+      } catch (_) {}
+      return [0, 0, 0, 0, 0];
+    })(),
+    sleepTimerEnd: 0,
+    sleepEndOfTrack: false,
     audioVolume: Number(localStorage.getItem("hl_audio_vol") ?? "100"),
     audioMuted: false,
   };
@@ -117,43 +162,51 @@
     }
   }
 
-  function iconForCategory(cat, isDir, size = 34) {
-    const cls = isDir ? "ico-folder" : `ico-${cat || "other"}`;
+  function iconForCategory(cat, isDir, size = 34, ext = "") {
+    const lowExt = String(ext || "").toLowerCase();
+    const isCode = !isDir && [".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".htm", ".css", ".json", ".yaml", ".yml", ".xml", ".sql", ".sh", ".ps1", ".bat", ".cmd", ".java", ".kt", ".c", ".cpp", ".h", ".rs", ".go"].includes(lowExt);
+    const isExec = !isDir && [".exe", ".msi", ".apk", ".appimage", ".deb", ".dmg"].includes(lowExt);
+    const visualCat = isDir ? "folder" : (isCode ? "code" : isExec ? "exec" : (cat || "other"));
+    const cls = `ico-${visualCat}`;
     const base = `viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" class="${cls}"`;
     if (isDir) {
-      return `<svg ${base}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+      return `<svg ${base}><path d="M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor" fill-opacity="0.16"/><path d="M3 10h18" stroke-opacity="0.45"/></svg>`;
     }
-    switch (cat) {
+    switch (visualCat) {
       case "image":
-        return `<svg ${base}><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg>`;
+        return `<svg ${base}><rect x="3" y="4" width="18" height="16" rx="2.2" fill="currentColor" fill-opacity="0.13"/><circle cx="8.5" cy="9.5" r="1.6" fill="currentColor"/><path d="M21 15.5l-5-5L5.5 20"/></svg>`;
       case "video":
-        return `<svg ${base}><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>`;
+        return `<svg ${base}><rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="currentColor" fill-opacity="0.13"/><polygon points="10 8.8 16 12 10 15.2 10 8.8" fill="currentColor"/></svg>`;
       case "audio":
-        return `<svg ${base}><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+        return `<svg ${base}><path d="M9 17.5V5.5l11-2v12"/><circle cx="6.5" cy="17.5" r="2.7" fill="currentColor" fill-opacity="0.22"/><circle cx="17.5" cy="15.5" r="2.7" fill="currentColor" fill-opacity="0.22"/></svg>`;
       case "pdf":
-        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>`;
+        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fill-opacity="0.13"/><polyline points="14 2 14 8 20 8"/><path d="M8 13h8M8 17h5"/></svg>`;
+      case "code":
+        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fill-opacity="0.12"/><polyline points="14 2 14 8 20 8"/><polyline points="9.5 13 7.5 15 9.5 17"/><polyline points="14.5 13 16.5 15 14.5 17"/></svg>`;
       case "comic":
       case "ebook":
-        return `<svg ${base}><path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z"/></svg>`;
+        return `<svg ${base}><path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z" fill="currentColor" fill-opacity="0.14"/><path d="M22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z" fill="currentColor" fill-opacity="0.10"/></svg>`;
       case "office":
-        return `<svg ${base}><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/></svg>`;
+        return `<svg ${base}><rect x="3" y="3" width="18" height="18" rx="2.2" fill="currentColor" fill-opacity="0.13"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/><line x1="9" y1="15" x2="21" y2="15"/></svg>`;
       case "archive":
-        return `<svg ${base}><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/></svg>`;
+        return `<svg ${base}><path d="M21 8v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8" fill="currentColor" fill-opacity="0.13"/><rect x="2" y="3" width="20" height="5" rx="1.4" fill="currentColor" fill-opacity="0.2"/><path d="M10 12h4M12 8v8" stroke-dasharray="2 2"/></svg>`;
+      case "exec":
+        return `<svg ${base}><rect x="3" y="4" width="18" height="16" rx="2.2" fill="currentColor" fill-opacity="0.12"/><line x1="3" y1="9" x2="21" y2="9"/><circle cx="6.5" cy="6.5" r="0.8" fill="currentColor"/><circle cx="9.5" cy="6.5" r="0.8" fill="currentColor"/><path d="M9 14l2 2 4-4"/></svg>`;
       case "text":
-        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>`;
+        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fill-opacity="0.10"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg>`;
       default:
-        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`;
+        return `<svg ${base}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="currentColor" fill-opacity="0.09"/><polyline points="14 2 14 8 20 8"/></svg>`;
     }
   }
 
   function iconForDrive(kind) {
-    const base = `viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"`;
-    if (kind === "cloud") return `<svg ${base} class="ico-image"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>`;
-    if (kind === "android") return `<svg ${base} class="ico-audio"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>`;
-    if (kind === "pinned") return `<svg ${base} class="ico-folder"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
-    if (kind === "removable") return `<svg ${base} class="ico-archive"><rect x="6" y="4" width="12" height="14" rx="2"/><path d="M9 18v3h6v-3"/></svg>`;
-    if (kind === "network") return `<svg ${base} class="ico-image"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`;
-    return `<svg ${base} class="ico-folder"><rect x="3" y="5" width="18" height="14" rx="2"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7" cy="16.5" r="0.8" fill="currentColor"/></svg>`;
+    const base = `viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"`;
+    if (kind === "cloud") return `<svg ${base} class="ico-image"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z" fill="currentColor" fill-opacity="0.16"/></svg>`;
+    if (kind === "android") return `<svg ${base} class="ico-audio"><rect x="6" y="2" width="12" height="20" rx="2.2" fill="currentColor" fill-opacity="0.15"/><line x1="11" y1="18" x2="13" y2="18"/></svg>`;
+    if (kind === "pinned") return `<svg ${base} class="ico-folder"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="currentColor" fill-opacity="0.18"/></svg>`;
+    if (kind === "removable") return `<svg ${base} class="ico-archive"><rect x="6" y="3" width="12" height="14" rx="2" fill="currentColor" fill-opacity="0.18"/><path d="M9 17v4h6v-4"/><line x1="10" y1="7" x2="10" y2="9"/><line x1="14" y1="7" x2="14" y2="9"/></svg>`;
+    if (kind === "network") return `<svg ${base} class="ico-office"><circle cx="12" cy="12" r="9" fill="currentColor" fill-opacity="0.14"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`;
+    return `<svg ${base} class="ico-office"><rect x="3" y="5" width="18" height="14" rx="2.2" fill="currentColor" fill-opacity="0.14"/><line x1="3" y1="14" x2="21" y2="14"/><circle cx="7" cy="16.5" r="0.9" fill="currentColor"/></svg>`;
   }
 
   // ==================== Bootstrap & Data Loading ====================
@@ -271,16 +324,22 @@
       const activeDev = state.devices.find((d) => d.id === state.activeNodeId);
       $("#sidebarDrivesTitle").textContent = activeDev ? `${activeDev.name} Drives` : "Storage Pool";
 
-      if (!preserveSelection || !state.drives.some((d) => d.id === state.activeRootId)) {
-        state.activeRootId = state.drives[0]?.id || "";
+      const isMounted = (d) => !d.unmounted && d.mounted !== false;
+      if (!preserveSelection || !state.drives.some((d) => d.id === state.activeRootId && isMounted(d))) {
+        const firstMounted = state.drives.find(isMounted) || state.drives[0];
+        state.activeRootId = firstMounted?.id || "";
         state.currentRelPath = "";
       }
       renderSidebarDrives();
       renderDrivesPage();
+      populateRightDriveSelect();
       if (state.activeRootId) {
         await loadDirectory(state.activeRootId, state.currentRelPath);
       } else {
         $("#fileListContainer").innerHTML = `<div class="empty-state">No drives detected on this machine.</div>`;
+      }
+      if (state.twinPane) {
+        await ensureRightPaneLoaded();
       }
     } catch (e) {
       if (state.activeNodeId !== "local" && /unreachable|502|failed to fetch/i.test(e.message)) {
@@ -333,11 +392,16 @@
     try {
       const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
       const data = await apiFetch(`/files/list?${params.toString()}`);
+      state.currentRootPath = data.root_path || "";
+      state.currentFullPath = data.full_path || "";
+      state.lastSelectedRel = null;
       state.breadcrumbs = data.breadcrumbs || [];
       state.items = data.items || [];
       renderBreadcrumbs();
       renderDirNavStrip();
       renderFileList();
+      updateLeftPaneHeader();
+      if (state.showTree) syncTreeForActiveDrive();
     } catch (e) {
       if (state.activeNodeId !== "local" && /unreachable|502|failed to fetch/i.test(e.message)) {
         const activeDev = state.devices.find((d) => d.id === state.activeNodeId);
@@ -442,7 +506,7 @@
         state.activeNodeId = nid;
         renderSidebarNodes();
         await loadDrives(false);
-        $("#sidebar").classList.remove("open");
+        setMobileSidebar(false);
       });
     });
   }
@@ -454,21 +518,28 @@
     const cloudDrives = state.drives.filter((d) => d.kind === "cloud");
 
     const buildItem = (d) => {
-      const active = d.id === state.activeRootId ? "active" : "";
+      const isUnmounted = Boolean(d.unmounted || d.mounted === false);
+      const active = !isUnmounted && d.id === state.activeRootId ? "active" : "";
+      const unmountedCls = isUnmounted ? "unmounted" : "";
       const fillCls = d.percent > 90 ? "crit" : d.percent > 75 ? "warn" : "";
       const icon = iconForDrive(d.kind);
-      const badgeCls = d.kind === "android" ? "badge-android" : d.kind === "cloud" ? "badge-net" : "";
-      const capHtml = d.kind === "android"
-        ? `<div class="drive-meta"><span>${esc(d.path)}</span><span>Phone</span></div>`
-        : (d.kind === "cloud" || d.is_cloud_virtual) && !d.total
-          ? `<div class="drive-meta"><span>${esc(d.path)}</span><span>Cloud Storage</span></div>`
-          : `<div class="drive-meta"><span>${formatBytes(d.free)} free</span><span>${formatBytes(d.total)}</span></div>
-             <div class="cap-bar"><div class="cap-fill ${fillCls}" style="width:${Math.min(100, d.percent || 0)}%"></div></div>`;
+      const badgeCls = isUnmounted
+        ? "badge-offline"
+        : d.kind === "android" ? "badge-android" : d.kind === "cloud" ? "badge-net" : d.kind === "removable" ? "badge-usb" : "";
+      const badgeText = isUnmounted ? "Unmounted" : d.fstype;
+      const capHtml = isUnmounted
+        ? `<div class="drive-meta"><span>${d.total ? `${formatBytes(d.total)} • ${esc(d.fstype || "USB")}` : "Removable USB"}</span><span>Right-click to Mount</span></div>`
+        : d.kind === "android"
+          ? `<div class="drive-meta"><span>${esc(d.path)}</span><span>Phone</span></div>`
+          : (d.kind === "cloud" || d.is_cloud_virtual) && !d.total
+            ? `<div class="drive-meta"><span>${esc(d.path)}</span><span>Cloud Storage</span></div>`
+            : `<div class="drive-meta"><span>${formatBytes(d.free)} free</span><span>${formatBytes(d.total)}</span></div>
+               <div class="cap-bar"><div class="cap-fill ${fillCls}" style="width:${Math.min(100, d.percent || 0)}%"></div></div>`;
       return `
-        <div class="drive-item ${active}" data-root-id="${esc(d.id)}">
+        <div class="drive-item ${active} ${unmountedCls}" data-root-id="${esc(d.id)}">
           <div class="drive-title-row">
             <span class="drive-title-left">${icon} <span>${esc(d.name)}</span></span>
-            <span class="badge ${badgeCls}">${esc(d.fstype)}</span>
+            <span class="badge ${badgeCls}">${esc(badgeText)}</span>
           </div>
           ${capHtml}
         </div>`;
@@ -487,6 +558,11 @@
     document.querySelectorAll("#sidebarDrives .drive-item, #sidebarClouds .drive-item").forEach((item) => {
       item.addEventListener("click", async () => {
         const rid = item.dataset.rootId;
+        const drv = state.drives.find((d) => d.id === rid);
+        if (drv && (drv.unmounted || drv.mounted === false) && drv.kind === "removable") {
+          await mountRemovableDriveAction(drv, "");
+          return;
+        }
         if (state.view === "media") {
           state.activeRootId = rid;
           state.currentRelPath = "";
@@ -496,7 +572,7 @@
           switchView("files");
           await loadDirectory(rid, "");
         }
-        $("#sidebar").classList.remove("open");
+        setMobileSidebar(false);
       });
     });
   }
@@ -648,6 +724,7 @@
     $("#sortSelect").value = state.sortBy;
     $("#btnSortDir").textContent = state.sortDir === "asc" ? "▲" : "▼";
     renderFileList();
+    if (state.twinPane) renderRightPaneFiles();
   }
 
   function renderFileList() {
@@ -686,11 +763,11 @@
                   ? `<a class="mini-btn" href="${esc(directStreamUrl(state.activeRootId, it.rel_path, true))}" download>⬇</a>`
                   : "";
                 return `
-                  <tr class="${selCls}" data-rel="${esc(it.rel_path)}">
+                  <tr class="${selCls}" data-rel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
                     <td><input type="checkbox" class="row-check" data-rel="${esc(it.rel_path)}" ${checked} /></td>
                     <td>
                       <div class="name-cell" data-open="${esc(it.rel_path)}">
-                        <span>${iconForCategory(it.category, it.is_dir, 18)}</span>
+                        <span>${iconForCategory(it.category, it.is_dir, 18, it.ext)}</span>
                         <span>${esc(it.name)}</span>
                       </div>
                     </td>
@@ -702,6 +779,7 @@
                         ${dlBtn}
                         <button class="mini-btn" data-act="rename" data-rel="${esc(it.rel_path)}" data-name="${esc(it.name)}">Rename</button>
                         <button class="mini-btn" data-act="delete" data-rel="${esc(it.rel_path)}" data-name="${esc(it.name)}" title="Delete">✕</button>
+                        <button class="mini-btn" data-act="more" data-rel="${esc(it.rel_path)}" title="More actions">⋮</button>
                       </div>
                     </td>
                   </tr>`;
@@ -710,19 +788,27 @@
           </tbody>
         </table>`;
     } else {
-      container.className = "file-grid";
+      const isThumbs = state.viewMode === "thumbs";
+      container.className = isThumbs ? "file-grid view-thumbs" : "file-grid";
       container.innerHTML = items
         .map((it) => {
           const checked = state.selected.has(it.rel_path) ? "checked" : "";
           const selCls = checked ? "selected" : "";
-          const thumb = it.category === "image"
-            ? `<img loading="lazy" src="${esc(directStreamUrl(state.activeRootId, it.rel_path, false))}" alt="${esc(it.name)}" />`
-            : iconForCategory(it.category, it.is_dir);
+          const extLabel = !it.is_dir && it.ext ? it.ext.replace(/^\./, "").toUpperCase() : "";
+          const extPill = extLabel ? `<span class="thumb-ext-pill">${esc(extLabel)}</span>` : "";
+          let thumb = "";
+          if (it.category === "image") {
+            thumb = `<img loading="lazy" src="${esc(directStreamUrl(state.activeRootId, it.rel_path, false))}" alt="${esc(it.name)}" />${isThumbs ? extPill : ""}`;
+          } else if (isThumbs && it.category === "video") {
+            thumb = `<video preload="metadata" muted playsinline src="${esc(directStreamUrl(state.activeRootId, it.rel_path, false))}#t=0.5"></video><span class="thumb-play-badge">▶</span>${extPill}`;
+          } else {
+            thumb = `${iconForCategory(it.category, it.is_dir, isThumbs ? 48 : 36, it.ext)}${isThumbs ? extPill : ""}`;
+          }
           const archBtn = it.is_archive
             ? `<button class="mini-btn" data-act="extract" data-rel="${esc(it.rel_path)}" title="Extract Archive">Extract</button>`
             : "";
           return `
-            <div class="file-card ${selCls}" data-open="${esc(it.rel_path)}">
+            <div class="file-card ${selCls}" data-open="${esc(it.rel_path)}" data-rel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
               <input type="checkbox" class="file-check row-check" data-rel="${esc(it.rel_path)}" ${checked} />
               <div class="file-thumb">${thumb}</div>
               <div class="file-name" title="${esc(it.name)}">${esc(it.name)}</div>
@@ -732,6 +818,7 @@
                   ${archBtn}
                   <button class="mini-btn" data-act="rename" data-rel="${esc(it.rel_path)}" data-name="${esc(it.name)}" title="Rename">✎</button>
                   <button class="mini-btn" data-act="delete" data-rel="${esc(it.rel_path)}" data-name="${esc(it.name)}" title="Delete">✕</button>
+                  <button class="mini-btn" data-act="more" data-rel="${esc(it.rel_path)}" title="More actions">⋮</button>
                 </div>
               </div>
             </div>`;
@@ -746,8 +833,12 @@
     container.querySelectorAll(".row-check").forEach((cb) => {
       cb.addEventListener("click", (e) => e.stopPropagation());
       cb.addEventListener("change", () => {
-        if (cb.checked) state.selected.add(cb.dataset.rel);
-        else state.selected.delete(cb.dataset.rel);
+        if (cb.checked) {
+          state.selected.add(cb.dataset.rel);
+          state.lastSelectedRel = cb.dataset.rel;
+        } else {
+          state.selected.delete(cb.dataset.rel);
+        }
         updateSelectionBar();
         const card = cb.closest(".file-card, tr");
         if (card) card.classList.toggle("selected", cb.checked);
@@ -758,6 +849,30 @@
       el.addEventListener("click", (e) => {
         if (e.target.closest("button, a, input")) return;
         const rel = el.dataset.open;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          if (state.selected.has(rel)) state.selected.delete(rel);
+          else {
+            state.selected.add(rel);
+            state.lastSelectedRel = rel;
+          }
+          updateSelectionBar();
+          syncSelectionClasses();
+          return;
+        }
+        if (e.shiftKey && state.lastSelectedRel) {
+          e.preventDefault();
+          const ordered = sortedItems().map((x) => x.rel_path);
+          const a = ordered.indexOf(state.lastSelectedRel);
+          const b = ordered.indexOf(rel);
+          if (a !== -1 && b !== -1) {
+            const [lo, hi] = a < b ? [a, b] : [b, a];
+            for (let i = lo; i <= hi; i++) state.selected.add(ordered[i]);
+            updateSelectionBar();
+            syncSelectionClasses();
+            return;
+          }
+        }
         const item = state.items.find((x) => x.rel_path === rel);
         if (!item) return;
         if (item.is_dir) {
@@ -766,6 +881,67 @@
           openPreview(item, sortedItems().filter((x) => !x.is_dir));
         }
       });
+    });
+
+    container.querySelectorAll("[data-act='more']").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const item = state.items.find((x) => x.rel_path === btn.dataset.rel);
+        if (!item) return;
+        const rect = btn.getBoundingClientRect();
+        openFileContextMenu(rect.right, rect.bottom + 4, item);
+      });
+    });
+
+    // Internal drag-and-drop: drag item(s) onto a folder card/row or opposite Twin Pane to move them
+    container.querySelectorAll("[draggable='true'][data-rel]").forEach((el) => {
+      el.addEventListener("dragstart", (e) => {
+        const rel = el.dataset.rel;
+        const moving = state.selected.has(rel) ? Array.from(state.selected) : [rel];
+        e.dataTransfer.setData("application/x-homelan-rel", JSON.stringify(moving));
+        e.dataTransfer.setData("application/x-homelan-src-pane", "left");
+        e.dataTransfer.effectAllowed = "move";
+      });
+      if (el.dataset.isDir === "true") {
+        el.addEventListener("dragover", (e) => {
+          if (!e.dataTransfer.types.includes("application/x-homelan-rel")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          el.classList.add("drag-over-folder");
+        });
+        el.addEventListener("dragleave", () => el.classList.remove("drag-over-folder"));
+        el.addEventListener("drop", async (e) => {
+          if (!e.dataTransfer.types.includes("application/x-homelan-rel")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          el.classList.remove("drag-over-folder");
+          const dstRel = el.dataset.rel;
+          let srcPaths = [];
+          try { srcPaths = JSON.parse(e.dataTransfer.getData("application/x-homelan-rel") || "[]"); } catch { return; }
+          srcPaths = srcPaths.filter((p) => p && p !== dstRel);
+          if (!srcPaths.length) return;
+          try {
+            await apiFetch("/files/transfer", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                src_root_id: state.activeRootId,
+                src_rel_paths: srcPaths,
+                dst_root_id: state.activeRootId,
+                dst_rel_path: dstRel,
+                mode: "move",
+              }),
+            });
+            state.selected.clear();
+            updateSelectionBar();
+            toast(`Moved ${srcPaths.length} item(s) into ${dstRel.split("/").pop()}`, "success");
+            await loadDirectory(state.activeRootId, state.currentRelPath);
+          } catch (err) {
+            toast(`Move failed: ${err.message}`, "error");
+          }
+        });
+      }
     });
 
     container.querySelectorAll("[data-act='rename']").forEach((btn) => {
@@ -820,6 +996,8 @@
     $("#previewTitle").textContent = item.name;
     $("#previewMeta").textContent = `${formatBytes(item.size)} • ${item.category.toUpperCase()}`;
     $("#btnPreviewDownload").href = dlUrl;
+    state.previewCurrentItem = { item, rootId: state.activeRootId };
+    $("#btnPreviewOpenWith")?.classList.remove("hidden");
     $("#btnPreviewSaveText").classList.add("hidden");
     const lowName = item.name.toLowerCase();
     const isRunnable = [".py", ".bat", ".cmd", ".ps1", ".sh"].some((ext) => lowName.endsWith(ext));
@@ -1117,6 +1295,248 @@
     return `${base}/files/stream?${params.toString()}`;
   }
 
+  function mediaArtUrlFor(nodeId, rootId, relPath, cacheFile = "") {
+    if (!relPath && !cacheFile) return "";
+    const base = nodeId === "local" ? "/api" : `/api/peer/${encodeURIComponent(nodeId)}`;
+    const params = new URLSearchParams();
+    if (rootId) params.set("root_id", rootId);
+    if (relPath) params.set("rel_path", relPath);
+    if (cacheFile) params.set("cache_file", cacheFile);
+    return `${base}/media/art?${params.toString()}`;
+  }
+
+  const ALBUM_PALETTES = [
+    "linear-gradient(135deg, #3b5998 0%, #1d2b4f 100%)",
+    "linear-gradient(135deg, #6d3b8e 0%, #2a1842 100%)",
+    "linear-gradient(135deg, #1f7a8c 0%, #103744 100%)",
+    "linear-gradient(135deg, #b85c38 0%, #4e2214 100%)",
+    "linear-gradient(135deg, #2e7d67 0%, #133c32 100%)",
+    "linear-gradient(135deg, #8f3d56 0%, #3c1624 100%)",
+    "linear-gradient(135deg, #5c6b9c 0%, #242b47 100%)",
+    "linear-gradient(135deg, #9a6b2f 0%, #422b10 100%)",
+  ];
+
+  function albumFallbackGradient(seed) {
+    let h = 0;
+    const s = String(seed || "Music");
+    for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    return ALBUM_PALETTES[Math.abs(h) % ALBUM_PALETTES.length];
+  }
+
+  function albumInitials(title) {
+    const words = String(title || "M").replace(/[^a-zA-Z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return "♪";
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
+  function albumArtMarkup(nodeId, rootId, artRelPath, title, subLabel = "ALBUM", cacheFile = "") {
+    const grad = albumFallbackGradient(title);
+    const initials = esc(albumInitials(title));
+    const hasSrc = Boolean(cacheFile || artRelPath);
+    const fallbackHtml = `<div class="album-art-fallback" style="background:${grad};${hasSrc ? "display:none;" : ""}"><span class="album-art-initials">${initials}</span><span class="album-art-subicon">${esc(subLabel)}</span></div>`;
+    if (!hasSrc) return fallbackHtml;
+    const url = mediaArtUrlFor(nodeId, rootId, artRelPath || "", cacheFile || "");
+    return `<img loading="lazy" src="${esc(url)}" alt="${esc(title)}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" />${fallbackHtml}`;
+  }
+
+  function albumCardArtMarkup(nodeId, rootId, alb) {
+    const collage = alb.collage_arts || [];
+    if (alb.is_compilation && collage.length >= 2) {
+      const cells = [];
+      for (let i = 0; i < 4; i++) {
+        const c = collage[i % collage.length];
+        const url = mediaArtUrlFor(nodeId, rootId, c.rel_path || "", c.cache_file || "");
+        cells.push(`<img loading="lazy" src="${esc(url)}" alt="${esc(alb.title)}" />`);
+      }
+      return `<div class="album-collage-2x2">${cells.join("")}</div>`;
+    }
+    return albumArtMarkup(nodeId, rootId, alb.art_rel_path || "", alb.title, alb.category_label || "ALBUM", alb.art_cache_file || "");
+  }
+
+  function trackArtSpec(track) {
+    if (!track) return { relPath: "", cacheFile: "" };
+    return {
+      relPath: track.art_rel_path || (!track.art_cache_file ? (track.rel_path || "") : ""),
+      cacheFile: track.art_cache_file || "",
+    };
+  }
+
+  function trackDisplayName(track) {
+    if (!track) return "";
+    if (track.title) return track.title;
+    return String(track.name || "").replace(/\.[^.]+$/, "");
+  }
+
+  function trackAlbumLabel(track) {
+    if (!track) return "";
+    if (track.album) return track.album;
+    if (track.folder_album) return track.folder_album;
+    if (track.folder) {
+      const parts = String(track.folder).split("/").filter(Boolean);
+      return parts[parts.length - 1] || "";
+    }
+    return "";
+  }
+
+  function trackMetaLine(track) {
+    if (!track) return "";
+    const bits = [];
+    if (track.artist) bits.push(track.artist);
+    const alb = trackAlbumLabel(track);
+    if (alb) bits.push(track.year ? `${alb} (${track.year})` : alb);
+    return bits.join(" • ");
+  }
+
+  let _mediaSessionBound = false;
+  function updateMediaSessionMetadata(track) {
+    if (!track || !("mediaSession" in navigator) || typeof MediaMetadata === "undefined") return;
+    try {
+      const spec = trackArtSpec(track);
+      const tRoot = track.root_id || state.audioRootId;
+      const artUrl = (spec.relPath || spec.cacheFile)
+        ? mediaArtUrlFor(state.audioNodeId, tRoot, spec.relPath, spec.cacheFile)
+        : "";
+      const absArt = artUrl ? new URL(artUrl, window.location.origin).href : "";
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: trackDisplayName(track),
+        artist: track.artist || "",
+        album: trackAlbumLabel(track) || "HomeLAN Music",
+        artwork: absArt
+          ? [
+              { src: absArt, sizes: "256x256", type: "image/jpeg" },
+              { src: absArt, sizes: "512x512", type: "image/jpeg" },
+            ]
+          : [],
+      });
+      if (!_mediaSessionBound) {
+        _mediaSessionBound = true;
+        const bind = (act, fn) => { try { navigator.mediaSession.setActionHandler(act, fn); } catch (_) {} };
+        bind("play", () => audioTogglePlay());
+        bind("pause", () => audioTogglePlay());
+        bind("previoustrack", () => audioPrevTrack());
+        bind("nexttrack", () => audioNextTrack());
+        bind("stop", () => audioStop(false));
+        bind("seekto", (d) => {
+          const a = $("#globalAudio");
+          if (a && Number.isFinite(d?.seekTime)) {
+            a.currentTime = d.seekTime;
+            syncAudioUI();
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  // -------------------- 5-Band Web Audio Equalizer & Sleep Timer --------------------
+  const EQ_FREQS = [60, 230, 910, 3600, 14000];
+  const EQ_LABELS = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"];
+  const EQ_PRESETS = {
+    flat:      { label: "Flat",       gains: [0, 0, 0, 0, 0] },
+    bass:      { label: "Bass Boost", gains: [6, 4, 0, 0, 1] },
+    vocal:     { label: "Vocal",      gains: [-2, 1, 4, 3, 0] },
+    classical: { label: "Classical",  gains: [3, 2, -1, 2, 4] },
+    acoustic:  { label: "Acoustic",   gains: [3, 2, 1, 2, 2] },
+    rock:      { label: "Rock",       gains: [5, 2, -1, 3, 5] },
+  };
+  let _eqCtx = null;
+  let _eqFilters = null;
+
+  function ensureAudioEQ() {
+    const audio = $("#globalAudio");
+    if (!audio || typeof (window.AudioContext || window.webkitAudioContext) === "undefined") return false;
+    try {
+      if (!_eqCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        _eqCtx = new AC();
+        const src = _eqCtx.createMediaElementSource(audio);
+        _eqFilters = EQ_FREQS.map((freq, idx) => {
+          const f = _eqCtx.createBiquadFilter();
+          f.type = idx === 0 ? "lowshelf" : idx === EQ_FREQS.length - 1 ? "highshelf" : "peaking";
+          f.frequency.value = freq;
+          f.Q.value = 1.1;
+          f.gain.value = state.audioEqGains[idx] || 0;
+          return f;
+        });
+        let node = src;
+        for (const f of _eqFilters) {
+          node.connect(f);
+          node = f;
+        }
+        node.connect(_eqCtx.destination);
+      }
+      if (_eqCtx.state === "suspended") _eqCtx.resume().catch(() => {});
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function applyAudioEQGains(gains, presetName = "custom") {
+    state.audioEqGains = gains.map((g) => Math.max(-12, Math.min(12, Number(g) || 0)));
+    state.audioEqPreset = presetName;
+    localStorage.setItem("hl_eq_preset", presetName);
+    localStorage.setItem("hl_eq_gains", JSON.stringify(state.audioEqGains));
+    const hasNonZero = state.audioEqGains.some((g) => Math.abs(g) > 0.01);
+    if (hasNonZero || _eqFilters) {
+      if (ensureAudioEQ() && _eqFilters) {
+        _eqFilters.forEach((f, i) => { f.gain.value = state.audioEqGains[i]; });
+      }
+    }
+  }
+
+  let _sleepInterval = null;
+  function clearSleepTimer() {
+    state.sleepTimerEnd = 0;
+    state.sleepEndOfTrack = false;
+    if (_sleepInterval) {
+      clearInterval(_sleepInterval);
+      _sleepInterval = null;
+    }
+    syncAudioUI();
+  }
+
+  function setSleepTimer(mode) {
+    clearSleepTimer();
+    if (!mode || mode === "off") {
+      toast("Sleep timer turned off", "info");
+      return;
+    }
+    if (mode === "eot") {
+      state.sleepEndOfTrack = true;
+      toast("Sleep timer: pause at end of track", "info");
+      syncAudioUI();
+      return;
+    }
+    const mins = Number(mode);
+    if (mins > 0) {
+      state.sleepTimerEnd = Date.now() + mins * 60 * 1000;
+      _sleepInterval = setInterval(() => {
+        if (!state.sleepTimerEnd) return;
+        if (Date.now() >= state.sleepTimerEnd) {
+          audioStop(false);
+          clearSleepTimer();
+          toast("Sleep timer finished — playback paused", "info");
+        } else {
+          syncAudioUI();
+        }
+      }, 1000);
+      toast(`Sleep timer set for ${mins} minutes`, "info");
+      syncAudioUI();
+    }
+  }
+
+  function sleepTimerLabel() {
+    if (state.sleepEndOfTrack) return "⏱ End of track";
+    if (state.sleepTimerEnd > Date.now()) {
+      const sec = Math.max(0, Math.ceil((state.sleepTimerEnd - Date.now()) / 1000));
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return `⏱ ${m}:${String(s).padStart(2, "0")}`;
+    }
+    return "";
+  }
+
   function currentAudioTrack() {
     return state.audioQueue[state.audioIndex] || null;
   }
@@ -1137,9 +1557,25 @@
       : "1 Track";
 
     // Sync Bottom Audio Bar
+    const sleepLbl = sleepTimerLabel();
     if (track) {
-      $("#audioTitle").textContent = track.name;
-      $("#audioSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
+      const meta = trackMetaLine(track);
+      const disp = trackDisplayName(track);
+      const spec = trackArtSpec(track);
+      const tRoot = track.root_id || state.audioRootId;
+      $("#audioTitle").textContent = disp;
+      $("#audioSub").textContent = `${meta ? meta + " • " : ""}${trackCountText}${sleepLbl ? " • " + sleepLbl : ""}`;
+      const barArt = $("#audioBarArt");
+      if (barArt && barArt.dataset.trackRel !== track.rel_path) {
+        barArt.dataset.trackRel = track.rel_path;
+        barArt.innerHTML = albumArtMarkup(state.audioNodeId, tRoot, spec.relPath, trackAlbumLabel(track) || disp, "", spec.cacheFile);
+      }
+      if ("mediaSession" in navigator && typeof navigator.mediaSession.setPositionState === "function" && dur > 0) {
+        try {
+          navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+          navigator.mediaSession.setPositionState({ duration: dur, playbackRate: audio.playbackRate || 1, position: Math.min(cur, dur) });
+        } catch (_) {}
+      }
     }
     const barPlay = $("#btnBarPlayPause");
     if (barPlay) barPlay.textContent = isPlaying ? "⏸" : "▶";
@@ -1154,14 +1590,47 @@
     if (barMute) barMute.textContent = volIcon;
     if (barVol && document.activeElement !== barVol) barVol.value = String(volPct);
 
+    // Sync active row highlight in Album Detail Playlist & Songs view if visible
+    const syncTrackRows = (container) => {
+      if (!container || container.classList.contains("hidden") || !track) return;
+      container.querySelectorAll(".album-track-row").forEach((row) => {
+        const isCurr = row.dataset.relPath === track.rel_path && state.audioRootId === state.activeRootId;
+        row.classList.toggle("playing", isCurr);
+        const numEl = row.querySelector(".album-track-num");
+        if (numEl) numEl.textContent = isCurr ? (isPlaying ? "▶" : "⏸") : row.dataset.trackNum;
+      });
+    };
+    syncTrackRows($("#mediaAlbumDetail"));
+    if (state.mediaBrowseMode === "songs") syncTrackRows($("#mediaGrid"));
+
     // Sync Modal Player (if open)
     if (state.audioModalOpen && $("#mp3PlayerBox")) {
       if (track) {
-        $("#previewTitle").textContent = track.name;
-        $("#previewMeta").textContent = `${formatBytes(track.size)} • AUDIO • ${trackCountText}`;
-        $("#btnPreviewDownload").href = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, true);
-        $("#mp3TrackTitle").textContent = track.name;
-        $("#mp3TrackSub").textContent = `${trackCountText} • ${formatBytes(track.size)}`;
+        const meta = trackMetaLine(track);
+        const disp = trackDisplayName(track);
+        const spec = trackArtSpec(track);
+        const tRoot = track.root_id || state.audioRootId;
+        $("#previewTitle").textContent = disp;
+        $("#previewMeta").textContent = `${meta ? meta + " • " : ""}${formatBytes(track.size)} • ${trackCountText}`;
+        $("#btnPreviewDownload").href = audioStreamUrlFor(state.audioNodeId, tRoot, track.rel_path, true);
+        $("#mp3TrackTitle").textContent = disp;
+        $("#mp3TrackSub").textContent = `${meta ? meta + " • " : ""}${trackCountText}`;
+        const coverEl = $("#mp3CoverArt");
+        if (coverEl && coverEl.dataset.trackRel !== track.rel_path) {
+          coverEl.dataset.trackRel = track.rel_path;
+          coverEl.innerHTML = albumArtMarkup(state.audioNodeId, tRoot, spec.relPath, trackAlbumLabel(track) || disp, "ALBUM", spec.cacheFile);
+        }
+        const mFav = $("#btnMp3Fav");
+        if (mFav) {
+          const fav = isTrackFavorited(track, tRoot);
+          mFav.textContent = fav ? "♥ Liked" : "♡ Like";
+          mFav.classList.toggle("is-fav", fav);
+        }
+      }
+      const mSleepBadge = $("#mp3SleepBadge");
+      if (mSleepBadge) {
+        mSleepBadge.textContent = sleepLbl;
+        mSleepBadge.classList.toggle("hidden", !sleepLbl);
       }
       const mPlay = $("#btnMp3PlayPause");
       if (mPlay) mPlay.textContent = isPlaying ? "⏸ Pause" : "▶ Play";
@@ -1197,14 +1666,19 @@
     const audio = $("#globalAudio");
     if (!audio || !track) return;
 
+    const tRoot = track.root_id || state.audioRootId;
     audio.volume = Math.max(0, Math.min(1, state.audioVolume / 100));
     audio.muted = !!state.audioMuted;
-    audio.src = audioStreamUrlFor(state.audioNodeId, state.audioRootId, track.rel_path, false);
+    audio.src = audioStreamUrlFor(state.audioNodeId, tRoot, track.rel_path, false);
     audio.currentTime = 0;
 
+    if (state.audioEqGains.some((g) => Math.abs(g) > 0.01)) {
+      ensureAudioEQ();
+    }
     if (autoPlay) {
       audio.play().catch(() => {});
     }
+    updateMediaSessionMetadata(track);
     syncAudioUI();
   }
 
@@ -1302,22 +1776,66 @@
     const track = currentAudioTrack();
     if (!body || !track) return;
 
-    const queueHtml = state.audioQueue.length > 1
-      ? `<div class="mp3-queue" id="mp3QueueList">
-          ${state.audioQueue.map((t, i) => `
-            <button type="button" class="mp3-queue-item ${i === state.audioIndex ? "active" : ""}" data-track-idx="${i}">
-              <span class="mp3-queue-name">${i + 1}. ${esc(t.name)}</span>
-              <span class="muted">${formatBytes(t.size)}</span>
-            </button>`).join("")}
+    const albLabel = trackAlbumLabel(track) || trackDisplayName(track);
+    const curSpec = trackArtSpec(track);
+    const curRoot = track.root_id || state.audioRootId;
+    const isFav = isTrackFavorited(track, curRoot);
+    const sleepLbl = sleepTimerLabel();
+
+    const eqPresetsHtml = Object.entries(EQ_PRESETS)
+      .map(([k, p]) => `<button type="button" class="mp3-eq-preset ${state.audioEqPreset === k ? "active" : ""}" data-eq-preset="${k}">${p.label}</button>`)
+      .join("");
+    const eqBandsHtml = EQ_LABELS.map(
+      (lbl, idx) => `
+      <div class="mp3-eq-band">
+        <span class="mp3-eq-val" id="eqVal${idx}">${state.audioEqGains[idx] > 0 ? "+" : ""}${state.audioEqGains[idx]} dB</span>
+        <input type="range" min="-12" max="12" step="1" value="${state.audioEqGains[idx]}" data-eq-band="${idx}" aria-label="${lbl} EQ" />
+        <span>${lbl}</span>
+      </div>`
+    ).join("");
+
+    const queueHtml = state.audioQueue.length
+      ? `
+        <div class="mp3-queue-toolbar">
+          <span>Up Next (${state.audioQueue.length} ${state.audioQueue.length === 1 ? "track" : "tracks"})</span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" id="btnQueueShuffle" class="btn btn-ghost btn-sm" title="Shuffle remaining queue">🔀 Shuffle</button>
+            <button type="button" id="btnQueueSavePl" class="btn btn-ghost btn-sm" title="Save current queue as a playlist">💾 Save Playlist</button>
+          </div>
+        </div>
+        <div class="mp3-queue" id="mp3QueueList">
+          ${state.audioQueue.map((t, i) => {
+            const tAlb = trackAlbumLabel(t) || trackDisplayName(t);
+            const tSpec = trackArtSpec(t);
+            const tSub = trackMetaLine(t);
+            const tRoot = t.root_id || state.audioRootId;
+            return `
+            <div class="mp3-queue-item-wrap">
+              <button type="button" class="mp3-queue-item ${i === state.audioIndex ? "active" : ""}" data-track-idx="${i}">
+                <span class="mp3-queue-left">
+                  <span class="mp3-queue-thumb">${albumArtMarkup(state.audioNodeId, tRoot, tSpec.relPath, tAlb, "", tSpec.cacheFile)}</span>
+                  <span style="min-width:0;display:flex;flex-direction:column;">
+                    <span class="mp3-queue-name">${i + 1}. ${esc(trackDisplayName(t))}</span>
+                    ${tSub ? `<span class="muted" style="font-size:0.72rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(tSub)}</span>` : ""}
+                  </span>
+                </span>
+                <span class="muted">${formatBytes(t.size)}</span>
+              </button>
+              <button type="button" class="track-act-btn danger" data-q-remove="${i}" title="Remove from queue">✕</button>
+            </div>`;
+          }).join("")}
         </div>`
       : "";
 
     body.innerHTML = `
-      <div id="mp3PlayerBox" class="mp3-player">
+      <div id="mp3PlayerBox" class="mp3-player ${state.audioLargeCover ? "large-cover" : ""}">
         <div class="mp3-header">
-          <div class="mp3-disc">🎵</div>
-          <h3 id="mp3TrackTitle" class="mp3-title">${esc(track.name)}</h3>
+          <div id="mp3CoverArt" class="mp3-cover" data-track-rel="${esc(track.rel_path)}" title="Click to toggle large cover view" style="cursor:pointer;">
+            ${albumArtMarkup(state.audioNodeId, curRoot, curSpec.relPath, albLabel, "ALBUM", curSpec.cacheFile)}
+          </div>
+          <h3 id="mp3TrackTitle" class="mp3-title">${esc(trackDisplayName(track))}</h3>
           <div id="mp3TrackSub" class="muted"></div>
+          <span id="mp3SleepBadge" class="sleep-badge ${sleepLbl ? "" : "hidden"}">${esc(sleepLbl)}</span>
         </div>
 
         <div class="mp3-seek-row">
@@ -1339,14 +1857,39 @@
           <span id="mp3VolPct" class="mp3-vol-pct">${state.audioVolume}%</span>
         </div>
 
-        <div class="card-actions" style="justify-content:center;">
+        <div class="mp3-tools-row">
+          <button type="button" id="btnMp3Fav" class="btn btn-ghost btn-sm ${isFav ? "is-fav" : ""}">${isFav ? "♥ Liked" : "♡ Like"}</button>
+          <button type="button" id="btnMp3AddPl" class="btn btn-ghost btn-sm">➕ Playlist</button>
           <button type="button" id="btnMp3Loop" class="btn btn-ghost btn-sm">🔁 Auto-Next</button>
-          <button type="button" id="btnAudioMinimize" class="btn btn-ghost btn-sm">Minimize to Bottom Bar</button>
+          <button type="button" id="btnMp3EqToggle" class="btn btn-ghost btn-sm">🎚 EQ</button>
+          <select id="mp3SleepSelect" class="select-ctrl" style="padding:4px 8px;font-size:0.78rem;" title="Sleep Timer">
+            <option value="off" ${!state.sleepTimerEnd && !state.sleepEndOfTrack ? "selected" : ""}>⏱ Sleep: Off</option>
+            <option value="eot" ${state.sleepEndOfTrack ? "selected" : ""}>⏱ End of Track</option>
+            <option value="15">⏱ 15 min</option>
+            <option value="30">⏱ 30 min</option>
+            <option value="45">⏱ 45 min</option>
+            <option value="60">⏱ 60 min</option>
+          </select>
+          <button type="button" id="btnMp3LargeCover" class="btn btn-ghost btn-sm" title="Toggle large album cover">${state.audioLargeCover ? "🗗 Compact" : "⛶ Large Cover"}</button>
+          <button type="button" id="btnAudioMinimize" class="btn btn-ghost btn-sm">Minimize</button>
+        </div>
+
+        <div id="mp3EqPanel" class="mp3-eq-panel ${state.audioEqOpen ? "" : "hidden"}">
+          <div class="mp3-eq-presets">${eqPresetsHtml}</div>
+          <div class="mp3-eq-bands">${eqBandsHtml}</div>
         </div>
 
         ${queueHtml}
       </div>`;
 
+    $("#mp3CoverArt")?.addEventListener("click", () => {
+      state.audioLargeCover = !state.audioLargeCover;
+      renderAudioModalPlayer();
+    });
+    $("#btnMp3LargeCover")?.addEventListener("click", () => {
+      state.audioLargeCover = !state.audioLargeCover;
+      renderAudioModalPlayer();
+    });
     $("#btnMp3Prev").addEventListener("click", () => audioPrevTrack());
     $("#btnMp3PlayPause").addEventListener("click", () => audioTogglePlay());
     $("#btnMp3Stop").addEventListener("click", () => audioStop(false));
@@ -1359,6 +1902,54 @@
       state.audioLoop = order[(order.indexOf(state.audioLoop) + 1) % order.length];
       syncAudioUI();
     });
+    $("#btnMp3Fav")?.addEventListener("click", async () => {
+      const t = currentAudioTrack();
+      if (t) await toggleTrackFavorite(t, t.root_id || state.audioRootId);
+      syncAudioUI();
+    });
+    $("#btnMp3AddPl")?.addEventListener("click", () => {
+      const t = currentAudioTrack();
+      if (t) openAddToPlaylistModal([t], trackDisplayName(t), t.root_id || state.audioRootId);
+    });
+    $("#btnMp3EqToggle")?.addEventListener("click", () => {
+      state.audioEqOpen = !state.audioEqOpen;
+      $("#mp3EqPanel")?.classList.toggle("hidden", !state.audioEqOpen);
+      if (state.audioEqOpen) ensureAudioEQ();
+    });
+    $("#mp3SleepSelect")?.addEventListener("change", (e) => setSleepTimer(e.target.value));
+    body.querySelectorAll("[data-eq-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.eqPreset;
+        const p = EQ_PRESETS[key];
+        if (!p) return;
+        applyAudioEQGains(p.gains, key);
+        renderAudioModalPlayer();
+      });
+    });
+    body.querySelectorAll("[data-eq-band]").forEach((rng) => {
+      rng.addEventListener("input", (e) => {
+        const idx = Number(rng.dataset.eqBand);
+        const next = state.audioEqGains.slice();
+        next[idx] = Number(e.target.value);
+        applyAudioEQGains(next, "custom");
+        const valEl = $(`#eqVal${idx}`);
+        if (valEl) valEl.textContent = `${next[idx] > 0 ? "+" : ""}${next[idx]} dB`;
+        body.querySelectorAll("[data-eq-preset]").forEach((b) => b.classList.remove("active"));
+      });
+    });
+    $("#btnQueueShuffle")?.addEventListener("click", () => {
+      if (state.audioQueue.length <= 2) return;
+      const cur = state.audioQueue[state.audioIndex];
+      const rest = state.audioQueue.filter((_, idx) => idx !== state.audioIndex);
+      state.audioQueue = [cur, ...shuffleArray(rest)];
+      state.audioIndex = 0;
+      renderAudioModalPlayer();
+      toast("Queue shuffled", "info");
+    });
+    $("#btnQueueSavePl")?.addEventListener("click", () => {
+      if (!state.audioQueue.length) return;
+      openAddToPlaylistModal(state.audioQueue, "Now Playing Queue", state.audioRootId);
+    });
     $("#btnAudioMinimize").addEventListener("click", () => {
       state.audioMinimizing = true;
       state.audioModalOpen = false;
@@ -1369,6 +1960,24 @@
     });
     body.querySelectorAll(".mp3-queue-item").forEach((btn) => {
       btn.addEventListener("click", () => loadAudioTrack(Number(btn.dataset.trackIdx), true));
+    });
+    body.querySelectorAll("[data-q-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.qRemove);
+        if (idx < 0 || idx >= state.audioQueue.length) return;
+        if (state.audioQueue.length === 1) {
+          audioStop(true);
+          state.audioQueue = [];
+          state.audioIndex = -1;
+          closeModal("previewModal");
+          $("#audioBar")?.classList.add("hidden");
+          return;
+        }
+        state.audioQueue.splice(idx, 1);
+        if (idx < state.audioIndex) state.audioIndex -= 1;
+        else if (idx === state.audioIndex) loadAudioTrack(Math.min(idx, state.audioQueue.length - 1), true);
+        renderAudioModalPlayer();
+      });
     });
 
     syncAudioUI();
@@ -1821,7 +2430,1643 @@
     });
   }
 
-  async function pasteClipboard() {
+  function syncSelectionClasses() {
+    document.querySelectorAll("#fileListContainer .file-card, #fileListContainer tbody tr").forEach((el) => {
+      const rel = el.dataset.rel;
+      if (!rel) return;
+      const isSel = state.selected.has(rel);
+      el.classList.toggle("selected", isSel);
+      const cb = el.querySelector(".row-check");
+      if (cb) cb.checked = isSel;
+    });
+  }
+
+  function buildItemFullPath(relPath) {
+    const root = state.currentRootPath || state.drives.find((d) => d.id === state.activeRootId)?.path || "";
+    if (!relPath) return root || state.currentFullPath || "";
+    const isWin = root.includes("\\") || /^[A-Za-z]:/.test(root);
+    const sep = isWin ? "\\" : "/";
+    const cleanRoot = root.replace(/[\\/]+$/, "");
+    const cleanRel = relPath.replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
+    return cleanRoot ? `${cleanRoot}${sep}${cleanRel}` : cleanRel;
+  }
+
+  async function copyToClipboardText(text, label = "Copied to clipboard") {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        toast(label, "success");
+        return;
+      }
+    } catch {
+      // fall back to execCommand below for HTTP LAN origins
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+      toast(label, "success");
+    } catch {
+      toast(text, "info");
+    }
+  }
+
+  async function downloadItems(relPaths) {
+    const items = Array.from(relPaths || []);
+    if (!items.length) return;
+    if (items.length === 1) {
+      const it = state.items.find((x) => x.rel_path === items[0]);
+      if (it && !it.is_dir) {
+        window.location.href = directStreamUrl(state.activeRootId, it.rel_path, true);
+        return;
+      }
+    }
+    toast("Bundling selected items into ZIP…", "info");
+    try {
+      const res = await fetch(`${apiBase()}/files/batch-download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ root_id: state.activeRootId, rel_paths: items }),
+      });
+      if (!res.ok) throw new Error("Batch download failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = items.length === 1 ? `${items[0].split("/").pop() || "folder"}.zip` : "homelan-download.zip";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  }
+
+  function copyItemsToClip(relPaths, mode = "copy") {
+    const items = Array.from(relPaths || []);
+    if (!items.length) return;
+    state.clipboard = { nodeId: state.activeNodeId, rootId: state.activeRootId, items, mode };
+    updateSelectionBar();
+    toast(
+      mode === "move"
+        ? `Ready to move ${items.length} item(s) — press Ctrl+V or Right-Click → Paste`
+        : `Copied ${items.length} item(s) — press Ctrl+V or Right-Click → Paste`,
+      "info"
+    );
+  }
+
+  async function duplicateItems(relPaths) {
+    const items = Array.from(relPaths || []);
+    if (!items.length) return;
+    try {
+      await apiFetch("/files/transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          src_root_id: state.activeRootId,
+          src_rel_paths: items,
+          dst_root_id: state.activeRootId,
+          dst_rel_path: state.currentRelPath,
+          mode: "copy",
+        }),
+      });
+      toast(`Duplicated ${items.length} item(s)`, "success");
+      await loadDirectory(state.activeRootId, state.currentRelPath);
+    } catch (err) {
+      toast(`Duplicate failed: ${err.message}`, "error");
+    }
+  }
+
+  function openNewFolderDialog() {
+    openDialog("Create New Folder", `
+      <form id="formMkdir" class="form-stack">
+        <label>Folder Name
+          <input id="mkdirInput" type="text" placeholder="New Folder" required />
+        </label>
+        <button type="submit" class="btn btn-primary">Create</button>
+      </form>`);
+    $("#mkdirInput").focus();
+    $("#formMkdir").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/files/mkdir", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ root_id: state.activeRootId, rel_path: state.currentRelPath, name: $("#mkdirInput").value }),
+        });
+        closeModal("dialogModal");
+        toast("Folder created", "success");
+        await loadDirectory(state.activeRootId, state.currentRelPath);
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function openNewTextFileDialog() {
+    openDialog("Create New Text File", `
+      <form id="formNewTextFile" class="form-stack">
+        <label>File Name
+          <input id="newFileNameInput" type="text" placeholder="notes.txt" required />
+        </label>
+        <label>Initial Content (optional)
+          <textarea id="newFileContentInput" rows="4" placeholder="Type initial text or leave empty…"></textarea>
+        </label>
+        <button type="submit" class="btn btn-primary">Create &amp; Open</button>
+      </form>`);
+    $("#newFileNameInput").focus();
+    $("#formNewTextFile").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const rawName = $("#newFileNameInput").value.trim().replace(/[\\/]+/g, "");
+      if (!rawName) return;
+      const targetRel = state.currentRelPath ? `${state.currentRelPath}/${rawName}` : rawName;
+      try {
+        await apiFetch("/files/text", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            root_id: state.activeRootId,
+            rel_path: targetRel,
+            content: $("#newFileContentInput").value || "",
+          }),
+        });
+        closeModal("dialogModal");
+        toast(`Created ${rawName}`, "success");
+        await loadDirectory(state.activeRootId, state.currentRelPath);
+        const created = state.items.find((x) => x.rel_path === targetRel);
+        if (created) openPreview(created, sortedItems().filter((x) => !x.is_dir));
+      } catch (err) {
+        toast(`Create failed: ${err.message}`, "error");
+      }
+    });
+  }
+
+  async function pinFolderToPool(item) {
+    const fullPath = item ? buildItemFullPath(item.rel_path) : (state.currentFullPath || buildItemFullPath(state.currentRelPath));
+    const name = item ? item.name : (state.breadcrumbs[state.breadcrumbs.length - 1]?.name || "Pinned Folder");
+    try {
+      await apiFetch("/shares/pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, path: fullPath }),
+      });
+      toast(`Pinned "${name}" to Storage Pool!`, "success");
+      await loadDrives(true);
+    } catch (err) {
+      toast(`Pin failed: ${err.message}`, "error");
+    }
+  }
+
+  async function openPrintFileDialog(item) {
+    if (!item || item.is_dir) return;
+    openDialog(`Print — ${item.name}`, `<div class="muted">Loading available printers…</div>`);
+    try {
+      const data = await apiFetch("/printers");
+      const printers = data.printers || [];
+      const opts = printers.length
+        ? printers.map((p) => `<option value="${esc(p.name)}">${esc(p.name)}${p.is_default ? " (Default)" : ""}</option>`).join("")
+        : `<option value="">System Default Printer</option>`;
+      $("#dialogBody").innerHTML = `
+        <form id="formPrintFile" class="form-stack">
+          <div class="muted">File: <strong>${esc(item.name)}</strong></div>
+          <label>Printer
+            <select id="printTargetSelect">${opts}</select>
+          </label>
+          <div class="card-actions" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
+            <button type="submit" class="btn btn-primary">🖨 Send to Printer</button>
+          </div>
+        </form>`;
+      $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+      $("#formPrintFile").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const res = await apiFetch("/printers/print-file", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              root_id: state.activeRootId,
+              rel_path: item.rel_path,
+              printer_name: $("#printTargetSelect").value || "",
+            }),
+          });
+          closeModal("dialogModal");
+          toast(res.message || `Sent ${item.name} to printer`, "success");
+        } catch (err) {
+          toast(`Print failed: ${err.message}`, "error");
+        }
+      });
+    } catch (err) {
+      $("#dialogBody").innerHTML = `<div class="muted">Could not load printers: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function openPropertiesDialog(item) {
+    const drive = state.drives.find((d) => d.id === state.activeRootId);
+    const activeDev = state.devices.find((d) => d.id === state.activeNodeId);
+    const machineName = activeDev ? activeDev.name : (state.localInfo?.node?.node_name || "This PC");
+
+    if (!item) {
+      const dirs = state.items.filter((x) => x.is_dir).length;
+      const files = state.items.filter((x) => !x.is_dir);
+      const totalBytes = files.reduce((a, f) => a + (f.size || 0), 0);
+      const fullPath = state.currentFullPath || buildItemFullPath(state.currentRelPath);
+      const title = state.breadcrumbs[state.breadcrumbs.length - 1]?.name || drive?.name || "Folder";
+      openDialog(`Properties — ${title}`, `
+        <table class="prop-table">
+          <tr><th>Name</th><td>${esc(title)}</td></tr>
+          <tr><th>Type</th><td>Folder</td></tr>
+          <tr><th>Machine</th><td>${esc(machineName)}</td></tr>
+          <tr><th>Drive</th><td>${esc(drive?.name || state.activeRootId)} (${esc(drive?.fstype || "—")})</td></tr>
+          <tr><th>Full Path</th><td><code>${esc(fullPath)}</code></td></tr>
+          <tr><th>Contains</th><td>${dirs} folder(s), ${files.length} file(s) (${formatBytes(totalBytes)})</td></tr>
+        </table>
+        <div class="card-actions" style="justify-content:flex-end; margin-top:14px;">
+          <button type="button" class="btn btn-ghost" id="btnPropCopyPath">Copy Path</button>
+          <button type="button" class="btn btn-primary" data-close="dialogModal">Close</button>
+        </div>`);
+      $("#btnPropCopyPath")?.addEventListener("click", () => copyToClipboardText(fullPath, "Copied folder path"));
+      $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+      return;
+    }
+
+    const fullPath = buildItemFullPath(item.rel_path);
+    const absStreamUrl = !item.is_dir
+      ? new URL(directStreamUrl(state.activeRootId, item.rel_path, false), window.location.origin).href
+      : "";
+    openDialog(`Properties — ${item.name}`, `
+      <table class="prop-table">
+        <tr><th>Name</th><td>${esc(item.name)}</td></tr>
+        <tr><th>Type</th><td>${item.is_dir ? "Folder" : esc((item.ext || item.category || "File").toUpperCase())}</td></tr>
+        ${!item.is_dir ? `<tr><th>MIME Type</th><td><code>${esc(item.mime || "application/octet-stream")}</code></td></tr>` : ""}
+        <tr><th>Size</th><td>${item.is_dir ? "—" : `${formatBytes(item.size)} (${Number(item.size || 0).toLocaleString()} bytes)`}</td></tr>
+        <tr><th>Modified</th><td>${esc(formatDate(item.modified))}</td></tr>
+        <tr><th>Machine</th><td>${esc(machineName)}</td></tr>
+        <tr><th>Drive</th><td>${esc(drive?.name || state.activeRootId)}</td></tr>
+        <tr><th>Full Path</th><td><code>${esc(fullPath)}</code></td></tr>
+        ${absStreamUrl ? `<tr><th>LAN Stream URL</th><td><code>${esc(absStreamUrl)}</code></td></tr>` : ""}
+      </table>
+      <div class="card-actions" style="justify-content:flex-end; margin-top:14px;">
+        <button type="button" class="btn btn-ghost" id="btnPropCopyPath">Copy Path</button>
+        ${absStreamUrl ? `<button type="button" class="btn btn-ghost" id="btnPropCopyUrl">Copy Stream URL</button>` : ""}
+        <button type="button" class="btn btn-primary" data-close="dialogModal">Close</button>
+      </div>`);
+    $("#btnPropCopyPath")?.addEventListener("click", () => copyToClipboardText(fullPath, "Copied full path"));
+    $("#btnPropCopyUrl")?.addEventListener("click", () => copyToClipboardText(absStreamUrl, "Copied LAN stream URL"));
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+  }
+
+  async function openWithAppDialog(item, rootId = state.activeRootId) {
+    if (!item || item.is_dir) return;
+    const savedPin = sessionStorage.getItem("hl_pin") || "";
+    openDialog(`Open With Installed App — ${item.name}`, `<div class="muted">Detecting installed applications on this PC…</div>`);
+    try {
+      const params = new URLSearchParams({ rel_path: item.rel_path || item.name });
+      const data = await apiFetch(`/files/open-with/apps?${params.toString()}`);
+      const apps = data.apps || [];
+      let selectedAppId = apps[0]?.id || "default";
+
+      $("#dialogBody").innerHTML = `
+        <form id="formOpenWith" class="form-stack">
+          <div class="muted">File: <strong>${esc(item.name)}</strong></div>
+          <div class="app-picker-list" id="openWithAppList">
+            ${apps
+              .map(
+                (a, idx) => `
+                  <button type="button" class="app-pick-btn ${idx === 0 ? "selected" : ""}" data-app-id="${esc(a.id)}">
+                    <span class="app-pick-title">
+                      <span>${esc(a.name)}</span>
+                      ${a.recommended && a.id !== "default" ? `<span class="badge badge-online">Recommended</span>` : ""}
+                    </span>
+                    <span class="app-pick-sub">${esc(a.desc || a.path || "")}</span>
+                  </button>`
+              )
+              .join("")}
+          </div>
+          <label>Or Custom App Executable Path (optional)
+            <input id="openWithCustomPath" type="text" placeholder="e.g., C:\\Program Files\\VideoLAN\\VLC\\vlc.exe" />
+          </label>
+          <label>Security PIN (default: 1234)
+            <input id="openWithPin" type="password" inputmode="numeric" value="${esc(savedPin)}" placeholder="Enter PIN" required />
+          </label>
+          <div class="card-actions" style="justify-content:flex-end;">
+            <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
+            <button type="submit" id="btnOpenWithSubmit" class="btn btn-primary">↗ Open File</button>
+          </div>
+        </form>`;
+
+      $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+      const btns = Array.from(document.querySelectorAll("#openWithAppList .app-pick-btn"));
+      btns.forEach((b) => {
+        b.addEventListener("click", () => {
+          selectedAppId = b.dataset.appId;
+          btns.forEach((x) => x.classList.toggle("selected", x === b));
+          const customInput = $("#openWithCustomPath");
+          if (customInput) customInput.value = "";
+        });
+      });
+
+      $("#formOpenWith").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const pin = ($("#openWithPin").value || "").trim();
+        const customPath = ($("#openWithCustomPath").value || "").trim();
+        const btn = $("#btnOpenWithSubmit");
+        btn.disabled = true;
+        btn.textContent = "Launching…";
+        try {
+          const res = await apiFetch("/files/open-with", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              root_id: rootId,
+              rel_path: item.rel_path,
+              app_id: selectedAppId,
+              custom_path: customPath,
+              pin,
+            }),
+          });
+          sessionStorage.setItem("hl_pin", pin);
+          closeModal("dialogModal");
+          toast(res.message || `Opened ${item.name}`, "success");
+        } catch (err) {
+          toast(`Open With failed: ${err.message}`, "error");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "↗ Open File";
+        }
+      });
+    } catch (err) {
+      $("#dialogBody").innerHTML = `<div class="muted">Could not load installed apps: ${esc(err.message)}<br/>If you just updated HomeLAN Suite, restart the background service once so the new Open With API loads.</div>`;
+    }
+  }
+
+  // ==================== Modern Folder Tree Pane ====================
+  function updateLeftPaneHeader() {
+    const lbl = $("#paneLeftPath");
+    if (!lbl) return;
+    const drive = state.drives.find((d) => d.id === state.activeRootId);
+    const rootName = drive ? drive.name : state.activeRootId;
+    lbl.textContent = state.currentRelPath ? `${rootName} / ${state.currentRelPath}` : rootName || "—";
+  }
+
+  async function loadTreeChildren(rootId, relPath) {
+    const key = `${rootId}::${relPath}`;
+    try {
+      const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
+      const data = await apiFetch(`/files/list?${params.toString()}`);
+      const dirs = (data.items || [])
+        .filter((x) => x.is_dir)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+      state.treeChildren.set(key, dirs);
+    } catch {
+      state.treeChildren.set(key, []);
+    }
+  }
+
+  async function syncTreeForActiveDrive(forceRefresh = false) {
+    if (!state.showTree || !state.activeRootId) return;
+    const rootId = state.activePane === "right" && state.twinPane && state.rightPane.rootId
+      ? state.rightPane.rootId
+      : state.activeRootId;
+    const curPath = state.activePane === "right" && state.twinPane && state.rightPane.rootId
+      ? state.rightPane.relPath
+      : state.currentRelPath;
+
+    if (forceRefresh || state.treeRootId !== rootId) {
+      state.treeRootId = rootId;
+      state.treeExpanded = new Set([""]);
+      state.treeChildren.clear();
+    }
+
+    // Ensure root and all ancestor folders of curPath are expanded & loaded
+    const ancestors = [""];
+    if (curPath) {
+      let acc = "";
+      for (const seg of curPath.split("/").filter(Boolean)) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        ancestors.push(acc);
+      }
+    }
+    for (const anc of ancestors) {
+      state.treeExpanded.add(anc);
+      const key = `${rootId}::${anc}`;
+      if (!state.treeChildren.has(key)) {
+        await loadTreeChildren(rootId, anc);
+      }
+    }
+    renderFolderTree();
+  }
+
+  function renderFolderTree() {
+    const content = $("#folderTreeContent");
+    const titleEl = $("#treeRootLabel");
+    if (!content) return;
+    const rootId = state.treeRootId || state.activeRootId;
+    if (!rootId) {
+      content.innerHTML = `<div class="muted" style="padding:8px;">No drive selected</div>`;
+      return;
+    }
+    const drive = state.drives.find((d) => d.id === rootId);
+    if (titleEl) titleEl.textContent = drive ? drive.name : "Folder Tree";
+
+    const activePath = state.activePane === "right" && state.twinPane && state.rightPane.rootId === rootId
+      ? state.rightPane.relPath
+      : (state.activeRootId === rootId ? state.currentRelPath : "__none__");
+
+    const renderBranch = (relPath, depth) => {
+      const key = `${rootId}::${relPath}`;
+      const children = state.treeChildren.get(key) || [];
+      if (!children.length) return "";
+      return children
+        .map((dir) => {
+          const expanded = state.treeExpanded.has(dir.rel_path);
+          const isAct = activePath === dir.rel_path;
+          const padLeft = 6 + depth * 14;
+          const subHtml = expanded ? renderBranch(dir.rel_path, depth + 1) : "";
+          return `
+            <div class="tree-node">
+              <div class="tree-row ${isAct ? "active" : ""}" style="padding-left:${padLeft}px;" data-tree-open="${esc(dir.rel_path)}">
+                <button type="button" class="tree-toggle" data-tree-toggle="${esc(dir.rel_path)}" title="${expanded ? "Collapse" : "Expand"}">${expanded ? "▾" : "▸"}</button>
+                ${iconForCategory("folder", true, 15)}
+                <span class="tree-label" title="${esc(dir.name)}">${esc(dir.name)}</span>
+              </div>
+              ${subHtml ? `<div class="tree-children">${subHtml}</div>` : ""}
+            </div>`;
+        })
+        .join("");
+    };
+
+    const rootActive = activePath === "";
+    content.innerHTML = `
+      <div class="tree-node">
+        <div class="tree-row ${rootActive ? "active" : ""}" data-tree-open="">
+          <button type="button" class="tree-toggle" data-tree-toggle="">▾</button>
+          ${iconForDrive(drive?.kind || "fixed")}
+          <span class="tree-label"><strong>${esc(drive?.name || rootId)}</strong></span>
+        </div>
+        <div class="tree-children">${renderBranch("", 1)}</div>
+      </div>`;
+
+    content.querySelectorAll("[data-tree-toggle]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const rp = btn.dataset.treeToggle;
+        if (state.treeExpanded.has(rp)) {
+          state.treeExpanded.delete(rp);
+        } else {
+          state.treeExpanded.add(rp);
+          const key = `${rootId}::${rp}`;
+          if (!state.treeChildren.has(key)) {
+            await loadTreeChildren(rootId, rp);
+          }
+        }
+        renderFolderTree();
+      });
+    });
+
+    content.querySelectorAll("[data-tree-open]").forEach((row) => {
+      row.addEventListener("click", async () => {
+        const rp = row.dataset.treeOpen;
+        if (state.twinPane && state.activePane === "right") {
+          await loadRightPane(rootId, rp);
+        } else {
+          await loadDirectory(rootId, rp);
+        }
+        if (!state.treeExpanded.has(rp)) {
+          state.treeExpanded.add(rp);
+          const key = `${rootId}::${rp}`;
+          if (!state.treeChildren.has(key)) {
+            await loadTreeChildren(rootId, rp);
+          }
+        }
+        renderFolderTree();
+      });
+    });
+  }
+
+  function setTreeVisible(show) {
+    state.showTree = !!show;
+    localStorage.setItem("hl_showTree", state.showTree ? "1" : "0");
+    $("#folderTreePane")?.classList.toggle("hidden", !state.showTree);
+    $("#btnToggleTree")?.classList.toggle("active", state.showTree);
+    if (state.showTree) syncTreeForActiveDrive();
+  }
+
+  // ==================== Twin Pane (Dual-Pane File Explorer) ====================
+  function setActivePane(pane) {
+    state.activePane = pane === "right" ? "right" : "left";
+    $("#paneLeft")?.classList.toggle("active-pane", state.activePane === "left");
+    $("#paneRight")?.classList.toggle("active-pane", state.activePane === "right");
+    if (state.showTree) syncTreeForActiveDrive();
+  }
+
+  function populateRightDriveSelect() {
+    const sel = $("#rightDriveSelect");
+    if (!sel) return;
+    const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
+    sel.innerHTML = mountedDrives
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === state.rightPane.rootId ? "selected" : ""}>${esc(d.name)}</option>`)
+      .join("");
+  }
+
+  async function ensureRightPaneLoaded() {
+    const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
+    if (!mountedDrives.length) return;
+    if (!state.rightPane.rootId || !mountedDrives.some((d) => d.id === state.rightPane.rootId)) {
+      const alt = mountedDrives.find((d) => d.id !== state.activeRootId) || mountedDrives[0];
+      state.rightPane.rootId = alt.id;
+      state.rightPane.relPath = "";
+    }
+    populateRightDriveSelect();
+    await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+  }
+
+  async function loadRightPane(rootId, relPath = "") {
+    if (!rootId) return;
+    state.rightPane.rootId = rootId;
+    state.rightPane.relPath = relPath;
+    state.rightPane.selected.clear();
+    const sel = $("#rightDriveSelect");
+    if (sel && sel.value !== rootId) sel.value = rootId;
+    try {
+      const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
+      const data = await apiFetch(`/files/list?${params.toString()}`);
+      state.rightPane.breadcrumbs = data.breadcrumbs || [];
+      state.rightPane.items = data.items || [];
+      renderRightBreadcrumbs();
+      renderRightPaneFiles();
+      if (state.showTree && state.activePane === "right") syncTreeForActiveDrive();
+    } catch (err) {
+      toast(`Right pane error: ${err.message}`, "error");
+    }
+  }
+
+  function renderRightBreadcrumbs() {
+    const el = $("#rightBreadcrumbs");
+    if (!el) return;
+    const drv = state.drives.find((d) => d.id === state.rightPane.rootId);
+    const rootLabel = drv ? drv.name : state.rightPane.rootId;
+    let html = `<button class="crumb ${!state.rightPane.relPath ? "current" : ""}" data-rpath="">${esc(rootLabel)}</button>`;
+    state.rightPane.breadcrumbs.forEach((b, idx) => {
+      const isLast = idx === state.rightPane.breadcrumbs.length - 1;
+      html += `<span class="muted" style="font-size:0.75rem;">›</span><button class="crumb ${isLast ? "current" : ""}" data-rpath="${esc(b.rel_path)}">${esc(b.name)}</button>`;
+    });
+    el.innerHTML = html;
+    el.querySelectorAll("[data-rpath]").forEach((b) => {
+      b.addEventListener("click", () => {
+        setActivePane("right");
+        loadRightPane(state.rightPane.rootId, b.dataset.rpath);
+      });
+    });
+  }
+
+  function renderRightPaneFiles() {
+    const container = $("#rightFileListContainer");
+    if (!container) return;
+    const items = [...state.rightPane.items];
+    const mult = state.sortDir === "desc" ? -1 : 1;
+    items.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let cmp = 0;
+      if (state.sortBy === "size") cmp = (a.size || 0) - (b.size || 0);
+      else if (state.sortBy === "date") cmp = (a.mtime || 0) - (b.mtime || 0);
+      else if (state.sortBy === "type") cmp = (a.ext || a.category || "").localeCompare(b.ext || b.category || "");
+      else cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      return cmp * mult;
+    });
+
+    if (!items.length) {
+      container.className = "file-grid";
+      container.innerHTML = `<div class="empty-state">📂 Empty folder — drag items here or use Copy → / Move →</div>`;
+      return;
+    }
+
+    const rid = state.rightPane.rootId;
+    if (state.viewMode === "list") {
+      container.className = "";
+      container.innerHTML = `
+        <table class="file-list-table">
+          <thead><tr><th style="width:32px;"></th><th>Name</th><th>Size</th><th style="text-align:right;">Actions</th></tr></thead>
+          <tbody>
+            ${items.map((it) => {
+              const checked = state.rightPane.selected.has(it.rel_path) ? "checked" : "";
+              return `
+                <tr class="${checked ? "selected" : ""}" data-rrel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
+                  <td><input type="checkbox" class="r-row-check" data-rrel="${esc(it.rel_path)}" ${checked} /></td>
+                  <td><div class="name-cell" data-ropen="${esc(it.rel_path)}">${iconForCategory(it.category, it.is_dir, 17, it.ext)}<span>${esc(it.name)}</span></div></td>
+                  <td style="white-space:nowrap;">${it.is_dir ? "—" : formatBytes(it.size)}</td>
+                  <td style="text-align:right;"><button class="mini-btn" data-rmore="${esc(it.rel_path)}" title="More actions">⋮</button></td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>`;
+    } else {
+      const isThumbs = state.viewMode === "thumbs";
+      container.className = isThumbs ? "file-grid view-thumbs" : "file-grid";
+      container.innerHTML = items.map((it) => {
+        const checked = state.rightPane.selected.has(it.rel_path) ? "checked" : "";
+        const extLabel = !it.is_dir && it.ext ? it.ext.replace(/^\./, "").toUpperCase() : "";
+        const extPill = extLabel ? `<span class="thumb-ext-pill">${esc(extLabel)}</span>` : "";
+        let thumb = "";
+        if (it.category === "image") {
+          thumb = `<img loading="lazy" src="${esc(directStreamUrl(rid, it.rel_path, false))}" alt="${esc(it.name)}" />${isThumbs ? extPill : ""}`;
+        } else if (isThumbs && it.category === "video") {
+          thumb = `<video preload="metadata" muted playsinline src="${esc(directStreamUrl(rid, it.rel_path, false))}#t=0.5"></video><span class="thumb-play-badge">▶</span>${extPill}`;
+        } else {
+          thumb = `${iconForCategory(it.category, it.is_dir, isThumbs ? 44 : 34, it.ext)}${isThumbs ? extPill : ""}`;
+        }
+        return `
+          <div class="file-card ${checked ? "selected" : ""}" data-ropen="${esc(it.rel_path)}" data-rrel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
+            <input type="checkbox" class="file-check r-row-check" data-rrel="${esc(it.rel_path)}" ${checked} />
+            <div class="file-thumb">${thumb}</div>
+            <div class="file-name" title="${esc(it.name)}">${esc(it.name)}</div>
+            <div class="file-meta-row">
+              <span>${it.is_dir ? "Folder" : formatBytes(it.size)}</span>
+              <button class="mini-btn" data-rmore="${esc(it.rel_path)}" title="More actions">⋮</button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    container.querySelectorAll(".r-row-check").forEach((cb) => {
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", () => {
+        setActivePane("right");
+        if (cb.checked) state.rightPane.selected.add(cb.dataset.rrel);
+        else state.rightPane.selected.delete(cb.dataset.rrel);
+        cb.closest(".file-card, tr")?.classList.toggle("selected", cb.checked);
+      });
+    });
+
+    container.querySelectorAll("[data-ropen]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("button, a, input")) return;
+        setActivePane("right");
+        const rel = el.dataset.ropen;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          if (state.rightPane.selected.has(rel)) state.rightPane.selected.delete(rel);
+          else state.rightPane.selected.add(rel);
+          renderRightPaneFiles();
+          return;
+        }
+        const item = state.rightPane.items.find((x) => x.rel_path === rel);
+        if (!item) return;
+        if (item.is_dir) {
+          loadRightPane(rid, item.rel_path);
+        } else {
+          // Temporarily open preview using right pane root
+          const prevRoot = state.activeRootId;
+          state.activeRootId = rid;
+          openPreview(item, items.filter((x) => !x.is_dir));
+          state.activeRootId = prevRoot;
+          state.previewCurrentItem = { item, rootId: rid };
+        }
+      });
+    });
+
+    const openRightItemCtx = (x, y, item) => {
+      if (!item) return;
+      const sel = state.rightPane.selected.has(item.rel_path) ? Array.from(state.rightPane.selected) : [item.rel_path];
+      const entries = [
+        { header: sel.length > 1 ? `${sel.length} items (Right Pane)` : item.name },
+        {
+          icon: item.is_dir ? "📂" : "👁",
+          label: item.is_dir ? "Open Folder" : "Open / Preview",
+          action: () => {
+            if (item.is_dir) loadRightPane(rid, item.rel_path);
+            else {
+              const prevRoot = state.activeRootId;
+              state.activeRootId = rid;
+              openPreview(item, items.filter((f) => !f.is_dir));
+              state.activeRootId = prevRoot;
+              state.previewCurrentItem = { item, rootId: rid };
+            }
+          },
+        },
+        ...(!item.is_dir ? [{ icon: "↗", label: "Open With App…", action: () => openWithAppDialog(item, rid) }] : []),
+        { sep: true },
+        { icon: "←", label: `Copy ${sel.length} to Left Pane`, action: () => transferBetweenPanes("right", "left", "copy", sel) },
+        { icon: "←", label: `Move ${sel.length} to Left Pane`, action: () => transferBetweenPanes("right", "left", "move", sel) },
+        { sep: true },
+        {
+          icon: "🗑",
+          label: `Delete ${sel.length} Item(s)`,
+          danger: true,
+          action: async () => {
+            if (!confirm(`Permanently delete ${sel.length} item(s) from Right Pane?`)) return;
+            try {
+              await apiFetch("/files/delete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ root_id: rid, rel_paths: sel }),
+              });
+              toast(`Deleted ${sel.length} item(s)`, "success");
+              await loadRightPane(rid, state.rightPane.relPath);
+              if (rid === state.activeRootId) await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+            } catch (err) {
+              toast(`Delete failed: ${err.message}`, "error");
+            }
+          },
+        },
+      ];
+      renderContextMenu(x, y, entries);
+    };
+
+    container.querySelectorAll("[data-rmore]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const item = state.rightPane.items.find((x) => x.rel_path === btn.dataset.rmore);
+        const r = btn.getBoundingClientRect();
+        openRightItemCtx(r.right, r.bottom + 4, item);
+      });
+    });
+
+    container.querySelectorAll("[draggable='true'][data-rrel]").forEach((el) => {
+      el.addEventListener("dragstart", (e) => {
+        const rel = el.dataset.rrel;
+        const moving = state.rightPane.selected.has(rel) ? Array.from(state.rightPane.selected) : [rel];
+        e.dataTransfer.setData("application/x-homelan-rel", JSON.stringify(moving));
+        e.dataTransfer.setData("application/x-homelan-src-pane", "right");
+        e.dataTransfer.effectAllowed = "move";
+      });
+    });
+  }
+
+  async function transferBetweenPanes(fromPane, toPane, mode = "copy", explicitPaths = null) {
+    const srcRoot = fromPane === "left" ? state.activeRootId : state.rightPane.rootId;
+    const dstRoot = toPane === "left" ? state.activeRootId : state.rightPane.rootId;
+    const dstRel = toPane === "left" ? state.currentRelPath : state.rightPane.relPath;
+    const paths = explicitPaths || Array.from(fromPane === "left" ? state.selected : state.rightPane.selected);
+    if (!paths.length) {
+      toast(`Select item(s) in the ${fromPane === "left" ? "Left" : "Right"} Pane first.`, "info");
+      return;
+    }
+    if (!srcRoot || !dstRoot) return;
+    try {
+      await apiFetch("/files/transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          src_root_id: srcRoot,
+          src_rel_paths: paths,
+          dst_root_id: dstRoot,
+          dst_rel_path: dstRel,
+          mode,
+        }),
+      });
+      toast(`${mode === "move" ? "Moved" : "Copied"} ${paths.length} item(s) to ${toPane === "left" ? "Left" : "Right"} Pane`, "success");
+      if (fromPane === "left") { state.selected.clear(); updateSelectionBar(); }
+      else state.rightPane.selected.clear();
+      await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+      if (state.twinPane) await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+    } catch (err) {
+      toast(`Transfer failed: ${err.message}`, "error");
+    }
+  }
+
+  async function setTwinPane(enabled) {
+    state.twinPane = !!enabled;
+    localStorage.setItem("hl_twinPane", state.twinPane ? "1" : "0");
+    $("#explorerPanes")?.classList.toggle("is-twin", state.twinPane);
+    $("#paneRight")?.classList.toggle("hidden", !state.twinPane);
+    $("#btnToggleTwin")?.classList.toggle("active", state.twinPane);
+    updateLeftPaneHeader();
+    if (state.twinPane) {
+      await ensureRightPaneLoaded();
+    } else {
+      setActivePane("left");
+    }
+  }
+
+  function closeContextMenu() {
+    const menu = $("#contextMenu");
+    if (menu) {
+      menu.classList.add("hidden");
+      menu.innerHTML = "";
+    }
+  }
+
+  function renderContextMenu(x, y, entries) {
+    const menu = $("#contextMenu");
+    if (!menu || !entries.length) return;
+    closeCrumbDropdown();
+
+    menu.innerHTML = entries
+      .map((en, idx) => {
+        if (en.header) return `<div class="ctx-header" title="${esc(en.header)}">${esc(en.header)}</div>`;
+        if (en.sep) return `<div class="ctx-sep" role="separator"></div>`;
+        const cls = `ctx-item${en.danger ? " danger" : ""}`;
+        const dis = en.disabled ? " disabled" : "";
+        return `
+          <button type="button" class="${cls}" data-ctx-idx="${idx}" role="menuitem"${dis}>
+            <span class="ctx-item-left"><span class="ctx-icon">${en.icon || ""}</span><span>${esc(en.label)}</span></span>
+            ${en.kbd ? `<span class="ctx-kbd">${esc(en.kbd)}</span>` : ""}
+          </button>`;
+      })
+      .join("");
+
+    menu.querySelectorAll("[data-ctx-idx]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.ctxIdx);
+        const fn = entries[idx]?.action;
+        closeContextMenu();
+        if (typeof fn === "function") fn();
+      });
+    });
+
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    menu.classList.remove("hidden");
+
+    const mw = menu.offsetWidth || 230;
+    const mh = menu.offsetHeight || 320;
+    const left = Math.max(6, Math.min(x, window.innerWidth - mw - 6));
+    const top = Math.max(6, Math.min(y, window.innerHeight - mh - 6));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  function extractDriveTarget(drive) {
+    if (!drive) return "";
+    const p = String(drive.path || "").trim();
+    const m = p.match(/^([A-Za-z]:)/);
+    return m ? m[1].toUpperCase() : p;
+  }
+
+  async function openDiskHealthDialog(drive = null, nodeId = state.activeNodeId) {
+    const title = drive ? `Disk Health — ${drive.name}` : "Disk Health & S.M.A.R.T. Status";
+    openDialog(title, `<div class="muted">Inspecting physical disks and volume health…</div>`);
+    try {
+      const data = await apiFetch("/disks/health", {}, nodeId);
+      const volumes = data.volumes || [];
+      const disks = data.physical_disks || [];
+      const target = drive ? extractDriveTarget(drive).toUpperCase() : "";
+      const matchedVol = target
+        ? volumes.find((v) => String(v.target || "").toUpperCase().replace(/[\\/]+$/, "") === target.replace(/[\\/]+$/, ""))
+        : null;
+
+      const healthBadge = (h, st) => {
+        const low = `${h || ""} ${st || ""}`.toLowerCase();
+        const cls = /fail|unhealthy|repair|error|crit|degrad/.test(low)
+          ? "badge badge-usb"
+          : "badge badge-online";
+        return `<span class="${cls}">${esc(h || "OK")}${st && st !== h ? ` • ${esc(st)}` : ""}</span>`;
+      };
+
+      const matchedHtml = matchedVol
+        ? `
+          <div class="info-box" style="margin-bottom:12px;">
+            <div class="panel-header-row" style="margin-bottom:6px;">
+              <strong>Selected Volume: ${esc(matchedVol.label ? `${matchedVol.label} (${matchedVol.target})` : matchedVol.target)}</strong>
+              ${healthBadge(matchedVol.health, matchedVol.status)}
+            </div>
+            <div class="muted">
+              Filesystem: <strong>${esc(matchedVol.fstype || "—")}</strong> •
+              Type: <strong>${esc(matchedVol.drive_type || "—")}</strong> •
+              Free: <strong>${formatBytes(matchedVol.free_bytes)}</strong> / ${formatBytes(matchedVol.total_bytes)}
+            </div>
+          </div>`
+        : "";
+
+      const volRows = volumes.length
+        ? volumes
+            .map((v) => `
+              <tr>
+                <td><strong>${esc(v.target)}</strong> ${v.label ? `<span class="muted">(${esc(v.label)})</span>` : ""}</td>
+                <td>${esc(v.fstype || "—")}</td>
+                <td>${healthBadge(v.health, v.status)}</td>
+                <td>${formatBytes(v.free_bytes)} / ${formatBytes(v.total_bytes)}</td>
+              </tr>`)
+            .join("")
+        : `<tr><td colspan="4" class="muted">No volumes reported.</td></tr>`;
+
+      const diskRows = disks.length
+        ? disks
+            .map((d) => `
+              <tr>
+                <td><strong>${esc(d.name || "Disk")}</strong></td>
+                <td>${esc(d.media_type || "—")} ${d.bus_type ? `(${esc(d.bus_type)})` : ""}</td>
+                <td>${healthBadge(d.health, d.status)}</td>
+                <td>${formatBytes(d.size_bytes)}</td>
+              </tr>`)
+            .join("")
+        : `<tr><td colspan="4" class="muted">No physical disk telemetry reported.</td></tr>`;
+
+      const canScan = drive && (drive.kind === "fixed" || drive.kind === "removable") && extractDriveTarget(drive);
+
+      $("#dialogBody").innerHTML = `
+        <div class="form-stack">
+          ${matchedHtml}
+          <h4 style="margin:2px 0 4px; font-size:0.86rem;">Physical Drives (S.M.A.R.T. / OS Health)</h4>
+          <table class="prop-table">
+            <tr><th>Model</th><th>Type</th><th>Health</th><th>Size</th></tr>
+            ${diskRows}
+          </table>
+          <h4 style="margin:10px 0 4px; font-size:0.86rem;">Mounted Volumes</h4>
+          <table class="prop-table">
+            <tr><th>Volume</th><th>FS</th><th>Status</th><th>Free / Total</th></tr>
+            ${volRows}
+          </table>
+          <div class="card-actions" style="justify-content:flex-end; margin-top:10px;">
+            ${canScan ? `<button type="button" class="btn btn-ghost" id="btnHealthRunScan">🩺 Run ScanDisk on ${esc(extractDriveTarget(drive))}</button>` : ""}
+            <button type="button" class="btn btn-primary" data-close="dialogModal">Close</button>
+          </div>
+        </div>`;
+
+      $("#btnHealthRunScan")?.addEventListener("click", () => openScanDiskDialog(drive));
+      $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+    } catch (err) {
+      $("#dialogBody").innerHTML = `<div class="muted">Could not read disk health: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function openScanDiskDialog(drive) {
+    const target = extractDriveTarget(drive);
+    if (!target) {
+      toast("ScanDisk is only supported on local or removable drives.", "info");
+      return;
+    }
+    const savedPin = sessionStorage.getItem("hl_pin") || "";
+    openDialog(`ScanDisk / Check Drive — ${drive.name}`, `
+      <form id="formScanDisk" class="form-stack">
+        <div class="info-box">
+          Non-destructive filesystem check on <strong>${esc(drive.name)}</strong> (<code>${esc(target)}</code>). Your files remain untouched.
+        </div>
+        <label>Scan Mode
+          <select id="scanDiskMode">
+            <option value="scan">Read-Only Verify (chkdsk ${esc(target)}) — Works on NTFS, FAT32 &amp; exFAT</option>
+            <option value="online">Online NTFS Scan (chkdsk ${esc(target)} /scan)</option>
+          </select>
+        </label>
+        <label>Security PIN (default: 1234)
+          <input id="scanDiskPin" type="password" inputmode="numeric" value="${esc(savedPin)}" placeholder="Enter PIN" required />
+        </label>
+        <div class="card-actions" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
+          <button type="submit" id="btnRunScanDiskSubmit" class="btn btn-primary">🩺 Start Scan</button>
+        </div>
+        <div id="scanDiskOutWrap" class="form-stack hidden">
+          <div class="panel-header-row">
+            <strong id="scanDiskSummary">Result</strong>
+            <span id="scanDiskBadge" class="badge"></span>
+          </div>
+          <pre id="scanDiskOutput" class="terminal-output"></pre>
+        </div>
+      </form>`);
+
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+    $("#formScanDisk").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pin = ($("#scanDiskPin").value || "").trim();
+      const mode = $("#scanDiskMode").value;
+      const btn = $("#btnRunScanDiskSubmit");
+      btn.disabled = true;
+      btn.textContent = "Scanning…";
+      try {
+        const res = await apiFetch("/disks/scandisk", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target, mode, pin }),
+        });
+        sessionStorage.setItem("hl_pin", pin);
+        const wrap = $("#scanDiskOutWrap");
+        wrap.classList.remove("hidden");
+        $("#scanDiskSummary").textContent = res.summary || "Scan complete";
+        const badge = $("#scanDiskBadge");
+        badge.textContent = res.healthy ? "Healthy" : `Exit ${res.exit_code}`;
+        badge.className = `badge ${res.healthy ? "badge-online" : "badge-usb"}`;
+        $("#scanDiskOutput").textContent = res.output || "(no output)";
+        toast(res.summary || `ScanDisk finished on ${target}`, res.healthy ? "success" : "info");
+      } catch (err) {
+        toast(`ScanDisk failed: ${err.message}`, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🩺 Start Scan";
+      }
+    });
+  }
+
+  function openDrivePropertiesDialog(drive) {
+    if (!drive) return;
+    const isLocalDisk = drive.kind === "fixed" || drive.kind === "removable";
+    const activeDev = state.devices.find((d) => d.id === state.activeNodeId);
+    const machineName = activeDev ? activeDev.name : (state.localInfo?.node?.node_name || "This PC");
+    const capRows = drive.total
+      ? `
+        <tr><th>Total Capacity</th><td>${formatBytes(drive.total)} (${Number(drive.total).toLocaleString()} bytes)</td></tr>
+        <tr><th>Used Space</th><td>${formatBytes(drive.used)} (${Number(drive.percent || 0).toFixed(1)}%)</td></tr>
+        <tr><th>Free Space</th><td>${formatBytes(drive.free)}</td></tr>`
+      : `<tr><th>Capacity</th><td>${drive.is_cloud_virtual ? "Virtual Cloud Drive" : "Not reported"}</td></tr>`;
+
+    openDialog(`Drive Properties — ${drive.name}`, `
+      <table class="prop-table">
+        <tr><th>Name</th><td>${esc(drive.name)}</td></tr>
+        <tr><th>Machine</th><td>${esc(machineName)}</td></tr>
+        <tr><th>Drive Type</th><td>${esc((drive.kind || "fixed").toUpperCase())}</td></tr>
+        <tr><th>Filesystem</th><td>${esc(drive.fstype || "Unknown")}</td></tr>
+        <tr><th>Mount Path</th><td><code>${esc(drive.path || "—")}</code></td></tr>
+        <tr><th>Device</th><td><code>${esc(drive.device || "—")}</code></td></tr>
+        ${capRows}
+      </table>
+      <div class="card-actions" style="justify-content:flex-end; margin-top:14px;">
+        <button type="button" class="btn btn-ghost" id="btnDrivePropCopy">Copy Path</button>
+        ${isLocalDisk ? `<button type="button" class="btn btn-ghost" id="btnDrivePropHealth">Disk Health</button>` : ""}
+        ${isLocalDisk ? `<button type="button" class="btn btn-ghost" id="btnDrivePropScan">ScanDisk</button>` : ""}
+        <button type="button" class="btn btn-primary" data-close="dialogModal">Close</button>
+      </div>`);
+
+    $("#btnDrivePropCopy")?.addEventListener("click", () => copyToClipboardText(drive.path || "", "Copied drive path"));
+    $("#btnDrivePropHealth")?.addEventListener("click", () => openDiskHealthDialog(drive));
+    $("#btnDrivePropScan")?.addEventListener("click", () => openScanDiskDialog(drive));
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+  }
+
+  function openMachinePropertiesDialog(dev) {
+    if (!dev) return;
+    openDialog(`Machine Properties — ${dev.name}`, `
+      <table class="prop-table">
+        <tr><th>Hostname</th><td>${esc(dev.name)}${dev.is_self ? " (This PC)" : ""}</td></tr>
+        <tr><th>Status</th><td>${dev.online ? '<span class="badge badge-online">Online</span>' : '<span class="badge badge-offline">Offline</span>'}</td></tr>
+        <tr><th>OS</th><td>${esc(dev.os || "Unknown")}</td></tr>
+        <tr><th>LAN IP</th><td><code>${esc(dev.ip || "—")}</code></td></tr>
+        <tr><th>MAC Address</th><td><code>${esc(dev.mac || "—")}</code></td></tr>
+        <tr><th>HomeLAN Suite</th><td>${dev.is_homelan ? `Active (port ${esc(dev.port || 8095)})` : "Not detected"}</td></tr>
+      </table>
+      <div class="card-actions" style="justify-content:flex-end; margin-top:14px;">
+        ${dev.ip ? `<button type="button" class="btn btn-ghost" id="btnNodePropCopyIp">Copy IP</button>` : ""}
+        ${dev.mac ? `<button type="button" class="btn btn-ghost" id="btnNodePropCopyMac">Copy MAC</button>` : ""}
+        ${dev.online && dev.is_homelan ? `<button type="button" class="btn btn-ghost" id="btnNodePropHealth">Disk Health</button>` : ""}
+        <button type="button" class="btn btn-primary" data-close="dialogModal">Close</button>
+      </div>`);
+
+    $("#btnNodePropCopyIp")?.addEventListener("click", () => copyToClipboardText(dev.ip, "Copied IP address"));
+    $("#btnNodePropCopyMac")?.addEventListener("click", () => copyToClipboardText(dev.mac, "Copied MAC address"));
+    $("#btnNodePropHealth")?.addEventListener("click", () => openDiskHealthDialog(null, dev.id));
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+  }
+
+  async function mountRemovableDriveAction(drive, driveLetter = "") {
+    if (!drive || drive.kind !== "removable") return;
+    const target = drive.volume_guid || drive.path || drive.device;
+    try {
+      toast(`Mounting ${drive.name}…`, "info");
+      const res = await apiFetch("/drives/removable/mount", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target, drive_letter: driveLetter }),
+      });
+      toast(res.message || "Removable drive mounted!", "success");
+      await loadDrives(true);
+      const mounted = state.drives.find(
+        (d) => d.kind === "removable" && !d.unmounted && res.target && String(d.path || "").toUpperCase().startsWith(String(res.target).toUpperCase().slice(0, 2))
+      );
+      if (mounted) {
+        setMobileSidebar(false);
+        switchView("files");
+        await loadDirectory(mounted.id, "");
+      }
+    } catch (err) {
+      toast(`Mount failed: ${err.message}`, "error");
+    }
+  }
+
+  function openMountRemovableWithLetterDialog(drive) {
+    if (!drive || drive.kind !== "removable") return;
+    openDialog(`Mount Removable Drive — ${drive.name}`, `
+      <form id="formMountRemovable" class="form-stack">
+        <div class="muted">Volume: <code>${esc(drive.volume_guid || drive.path)}</code></div>
+        <label>Preferred Drive Letter (optional, D–Z; blank = auto)
+          <input id="remMountLetter" type="text" maxlength="2" placeholder="e.g., I or U (blank for auto)" />
+        </label>
+        <div class="card-actions" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">🔌 Mount Drive</button>
+        </div>
+      </form>`);
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+    $("#remMountLetter")?.focus();
+    $("#formMountRemovable").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const letter = ($("#remMountLetter").value || "").trim();
+      closeModal("dialogModal");
+      await mountRemovableDriveAction(drive, letter);
+    });
+  }
+
+  async function unmountRemovableDriveAction(drive, eject = false) {
+    if (!drive || drive.kind !== "removable") return;
+    const target = extractDriveTarget(drive) || drive.path;
+    try {
+      toast(eject ? `Safely ejecting ${drive.name}…` : `Unmounting ${drive.name}…`, "info");
+      const res = await apiFetch("/drives/removable/unmount", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target, eject }),
+      });
+      toast(res.message || (eject ? `Ejected ${drive.name}` : `Unmounted ${drive.name}`), "success");
+      if (state.activeRootId === drive.id) {
+        state.activeRootId = "";
+        state.currentRelPath = "";
+      }
+      await loadDrives(true);
+    } catch (err) {
+      toast(`${eject ? "Eject" : "Unmount"} failed: ${err.message}`, "error");
+    }
+  }
+
+  function openDriveContextMenu(x, y, drive) {
+    if (!drive) return;
+    const isRemovable = drive.kind === "removable";
+    const isUnmounted = Boolean(drive.unmounted || drive.mounted === false);
+    const isLocalDisk = (drive.kind === "fixed" || isRemovable) && !isUnmounted;
+    const hasClip = Boolean(state.clipboard && state.clipboard.items.length);
+    const clipCount = state.clipboard?.items?.length || 0;
+    const clipVerb = state.clipboard?.mode === "move" ? "Move" : "Paste";
+
+    const entries = [
+      { header: `${drive.name} (${isUnmounted ? "Unmounted" : (drive.fstype || drive.kind)})` },
+    ];
+
+    if (isRemovable && isUnmounted) {
+      entries.push({
+        icon: "🔌",
+        label: "Mount Removable Drive",
+        action: () => mountRemovableDriveAction(drive, ""),
+      });
+      entries.push({
+        icon: "🔤",
+        label: "Mount with Drive Letter…",
+        action: () => openMountRemovableWithLetterDialog(drive),
+      });
+      entries.push({ sep: true });
+      entries.push({
+        icon: "↻",
+        label: "Refresh Drives List",
+        action: () => loadDrives(true),
+      });
+      entries.push({
+        icon: "📄",
+        label: "Copy Volume Path",
+        action: () => copyToClipboardText(drive.volume_guid || drive.path || "", "Copied volume path"),
+      });
+      entries.push({
+        icon: "ℹ",
+        label: "Drive Properties",
+        action: () => openDrivePropertiesDialog(drive),
+      });
+      renderContextMenu(x, y, entries);
+      return;
+    }
+
+    entries.push(
+      {
+        icon: "📂",
+        label: "Open Drive in File Manager",
+        action: async () => {
+          setMobileSidebar(false);
+          switchView("files");
+          await loadDirectory(drive.id, "");
+        },
+      },
+      {
+        icon: "🎬",
+        label: "Scan Media on This Drive",
+        action: async () => {
+          setMobileSidebar(false);
+          state.activeRootId = drive.id;
+          state.currentRelPath = "";
+          renderSidebarDrives();
+          switchView("media");
+        },
+      }
+    );
+
+    if (hasClip) {
+      entries.push({
+        icon: "📋",
+        label: `${clipVerb} ${clipCount} Clipboard Item(s) Here`,
+        action: () => pasteClipboard("", drive.id),
+      });
+    }
+
+    if (isRemovable) {
+      entries.push({ sep: true });
+      entries.push({
+        icon: "⏏",
+        label: "Unmount Removable Drive",
+        action: () => unmountRemovableDriveAction(drive, false),
+      });
+      entries.push({
+        icon: "⏏",
+        label: "Safely Eject USB",
+        danger: true,
+        action: () => unmountRemovableDriveAction(drive, true),
+      });
+    }
+
+    if (isLocalDisk) {
+      entries.push({ sep: true });
+      entries.push({
+        icon: "💚",
+        label: "Disk Health & S.M.A.R.T. Status…",
+        action: () => openDiskHealthDialog(drive),
+      });
+      entries.push({
+        icon: "🩺",
+        label: "Run ScanDisk / Check Drive…",
+        action: () => openScanDiskDialog(drive),
+      });
+    }
+
+    if (isLocalDisk || drive.kind === "pinned" || drive.kind === "network") {
+      entries.push({
+        icon: ">_",
+        label: "Open Terminal at Drive Root",
+        action: async () => {
+          setMobileSidebar(false);
+          state.activeRootId = drive.id;
+          state.currentRelPath = "";
+          renderSidebarDrives();
+          openFolderTerminalDialog();
+        },
+      });
+    }
+
+    entries.push({ sep: true });
+    if (drive.kind === "network") {
+      entries.push({
+        icon: "🔌",
+        label: "Disconnect / Unmount Network Drive",
+        danger: true,
+        action: async () => {
+          try {
+            const res = await apiFetch("/drives/unmount", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ target: drive.path }),
+            });
+            toast(res.message || `Disconnected ${drive.name}`, "success");
+            await loadDrives(true);
+          } catch (err) {
+            toast(`Unmount failed: ${err.message}`, "error");
+          }
+        },
+      });
+    } else if (drive.pinned || drive.kind === "pinned") {
+      entries.push({
+        icon: "📌",
+        label: "Unpin Folder from Pool",
+        danger: true,
+        action: async () => {
+          try {
+            await apiFetch(`/shares/pin/${encodeURIComponent(drive.id)}`, { method: "DELETE" });
+            toast(`Unpinned ${drive.name}`, "success");
+            await loadDrives(true);
+          } catch (err) {
+            toast(`Unpin failed: ${err.message}`, "error");
+          }
+        },
+      });
+    } else if (drive.android || drive.kind === "android") {
+      entries.push({
+        icon: "📱",
+        label: "Unpair Android Phone",
+        danger: true,
+        action: async () => {
+          try {
+            await apiFetch(`/android/${encodeURIComponent(drive.id)}`, { method: "DELETE" });
+            toast(`Unpaired ${drive.name}`, "success");
+            await loadDrives(true);
+          } catch (err) {
+            toast(`Unpair failed: ${err.message}`, "error");
+          }
+        },
+      });
+    } else if (drive.cloud || drive.kind === "cloud") {
+      entries.push({
+        icon: "☁",
+        label: "Unmount Cloud Drive",
+        danger: true,
+        action: async () => {
+          try {
+            await apiFetch(`/cloud/${encodeURIComponent(drive.id)}`, { method: "DELETE" });
+            toast(`Unmounted ${drive.name}`, "success");
+            await loadDrives(true);
+          } catch (err) {
+            toast(`Unmount failed: ${err.message}`, "error");
+          }
+        },
+      });
+    }
+
+    entries.push({
+      icon: "↻",
+      label: "Refresh Drives List",
+      action: () => loadDrives(true),
+    });
+    entries.push({ sep: true });
+    entries.push({
+      icon: "📄",
+      label: "Copy Drive Path",
+      action: () => copyToClipboardText(drive.path || "", "Copied drive path"),
+    });
+    entries.push({
+      icon: "ℹ",
+      label: "Drive Properties",
+      action: () => openDrivePropertiesDialog(drive),
+    });
+
+    renderContextMenu(x, y, entries);
+  }
+
+  function openNodeContextMenu(x, y, dev) {
+    if (!dev) return;
+    const canBrowse = Boolean(dev.online && dev.is_homelan);
+    const entries = [
+      { header: `${dev.name}${dev.is_self ? " (This PC)" : ""}` },
+    ];
+
+    if (canBrowse) {
+      entries.push({
+        icon: "📂",
+        label: "Browse Machine Drives",
+        action: async () => {
+          state.activeNodeId = dev.id;
+          renderSidebarNodes();
+          await loadDrives(false);
+          setMobileSidebar(false);
+        },
+      });
+      entries.push({
+        icon: "💚",
+        label: "Disk Health & S.M.A.R.T.…",
+        action: () => openDiskHealthDialog(null, dev.id),
+      });
+    } else if (dev.mac) {
+      entries.push({
+        icon: "⚡",
+        label: `Wake ${dev.name} (WOL)`,
+        action: () => triggerWol(dev.mac, dev.ip),
+      });
+    }
+
+    if (canBrowse) {
+      entries.push({ sep: true });
+      entries.push({ icon: "🌙", label: "Sleep / Suspend…", action: () => promptPowerAction(dev.id, dev.name, "sleep") });
+      entries.push({ icon: "🔄", label: "Restart PC…", action: () => promptPowerAction(dev.id, dev.name, "restart") });
+      entries.push({ icon: "⏻", label: "Shutdown PC…", danger: true, action: () => promptPowerAction(dev.id, dev.name, "shutdown") });
+    }
+
+    entries.push({ sep: true });
+    if (dev.ip) {
+      entries.push({ icon: "📄", label: `Copy IP (${dev.ip})`, action: () => copyToClipboardText(dev.ip, "Copied IP address") });
+    }
+    if (dev.mac) {
+      entries.push({ icon: "📄", label: "Copy MAC Address", action: () => copyToClipboardText(dev.mac, "Copied MAC address") });
+    }
+    entries.push({ icon: "ℹ", label: "Machine Properties", action: () => openMachinePropertiesDialog(dev) });
+
+    renderContextMenu(x, y, entries);
+  }
+
+  function openSidebarBgContextMenu(x, y) {
+    const entries = [
+      { header: "Storage Pool & LAN" },
+      { icon: "↻", label: "Refresh Drives", action: () => loadDrives(true) },
+      { icon: "↻", label: "Refresh LAN Machines", action: () => loadDevices() },
+      { sep: true },
+      { icon: "💚", label: "All Disks Health & S.M.A.R.T.…", action: () => openDiskHealthDialog(null) },
+      { icon: "💾", label: "Open Drives & Mounter", action: () => switchView("drives") },
+      { icon: "📱", label: "Pair Android Phone…", action: () => { setMobileSidebar(false); openAndroidPairingModal(); } },
+      { icon: "☁", label: "Mount Cloud Drive…", action: () => switchView("cloud") },
+    ];
+    renderContextMenu(x, y, entries);
+  }
+
+  function openFileContextMenu(x, y, item = null) {
+    if (!state.activeRootId) return;
+
+    let entries = [];
+    const hasClip = Boolean(state.clipboard && state.clipboard.items.length);
+    const clipCount = state.clipboard?.items?.length || 0;
+    const clipVerb = state.clipboard?.mode === "move" ? "Move" : "Paste";
+
+    if (item) {
+      if (!state.selected.has(item.rel_path)) {
+        state.selected.clear();
+        state.selected.add(item.rel_path);
+        state.lastSelectedRel = item.rel_path;
+        updateSelectionBar();
+        syncSelectionClasses();
+      }
+      const selList = Array.from(state.selected);
+      const multi = selList.length > 1;
+      const isPy = !item.is_dir && /\.py$/i.test(item.name);
+
+      entries.push({ header: multi ? `${selList.length} items selected` : item.name });
+
+      if (!multi) {
+        entries.push({
+          icon: item.is_dir ? "📂" : "👁",
+          label: item.is_dir ? "Open Folder" : (item.category === "text" ? "Open / Edit" : "Open / Preview"),
+          kbd: "Enter",
+          action: () => {
+            if (item.is_dir) loadDirectory(state.activeRootId, item.rel_path);
+            else openPreview(item, sortedItems().filter((f) => !f.is_dir));
+          },
+        });
+        if (!item.is_dir) {
+          entries.push({
+            icon: "↗",
+            label: "Open With Installed App…",
+            action: () => openWithAppDialog(item, state.activeRootId),
+          });
+          entries.push({
+            icon: "🌐",
+            label: "Open in New Browser Tab",
+            action: () => window.open(directStreamUrl(state.activeRootId, item.rel_path, false), "_blank", "noopener"),
+          });
+        }
+        if (isPy) {
+          entries.push({
+            icon: "▶",
+            label: "Run Python Script",
+            action: () => openRunPythonDialog({ root_id: state.activeRootId, rel_path: item.rel_path, name: item.name }),
+          });
+        }
+      }
+
+      entries.push({
+        icon: "⬇",
+        label: multi ? `Download ${selList.length} Items (.zip)` : (item.is_dir ? "Download Folder (.zip)" : "Download"),
+        action: () => downloadItems(selList),
+      });
+
+      entries.push({ sep: true });
+      entries.push({
+        icon: "✂",
+        label: multi ? `Cut (${selList.length})` : "Cut",
+        kbd: "Ctrl+X",
+        action: () => copyItemsToClip(selList, "move"),
+      });
+      entries.push({
+        icon: "📋",
+        label: multi ? `Copy (${selList.length})` : "Copy",
+        kbd: "Ctrl+C",
+        action: () => copyItemsToClip(selList, "copy"),
+      });
+      if (!multi && item.is_dir && hasClip) {
+        entries.push({
+          icon: "📌",
+          label: `${clipVerb} ${clipCount} Item(s) Into Folder`,
+          action: () => pasteClipboard(item.rel_path),
+        });
+      }
+      entries.push({
+        icon: "⧉",
+        label: multi ? `Duplicate (${selList.length})` : "Duplicate Here",
+        action: () => duplicateItems(selList),
+      });
+
+      entries.push({ sep: true });
+      entries.push({
+        icon: "🗜",
+        label: "Compress to Zip / 7z…",
+        action: () => openCompressDialog(),
+      });
+      if (!multi && item.is_archive) {
+        entries.push({
+          icon: "📦",
+          label: "Extract Archive…",
+          action: () => openExtractDialog(item.rel_path),
+        });
+      }
+      if (!multi && item.is_dir) {
+        entries.push({
+          icon: "📌",
+          label: "Pin Folder to Storage Pool",
+          action: () => pinFolderToPool(item),
+        });
+      }
+      if (!multi && !item.is_dir) {
+        entries.push({
+          icon: "🖨",
+          label: "Print File…",
+          action: () => openPrintFileDialog(item),
+        });
+      }
+
+      entries.push({ sep: true });
+      if (!multi) {
+        entries.push({
+          icon: "✎",
+          label: "Rename",
+          kbd: "F2",
+          action: () => promptRename(item.rel_path, item.name),
+        });
+      }
+      entries.push({
+        icon: "🗑",
+        label: multi ? `Delete ${selList.length} Items` : "Delete",
+        kbd: "Del",
+        danger: true,
+        action: () => promptDeleteItems(selList, multi ? "" : item.name),
+      });
+
+      if (!multi) {
+        entries.push({ sep: true });
+        entries.push({
+          icon: "📄",
+          label: "Copy Full Path",
+          action: () => copyToClipboardText(buildItemFullPath(item.rel_path), "Copied full path"),
+        });
+        if (!item.is_dir) {
+          entries.push({
+            icon: "🔗",
+            label: "Copy LAN Stream URL",
+            action: () => {
+              const absUrl = new URL(directStreamUrl(state.activeRootId, item.rel_path, false), window.location.origin).href;
+              copyToClipboardText(absUrl, "Copied stream URL (for VLC / Kodi)");
+            },
+          });
+        }
+        entries.push({
+          icon: "ℹ",
+          label: "Properties",
+          action: () => openPropertiesDialog(item),
+        });
+      }
+    } else {
+      const folderName = state.breadcrumbs[state.breadcrumbs.length - 1]?.name
+        || state.drives.find((d) => d.id === state.activeRootId)?.name
+        || "Current Folder";
+      entries = [
+        { header: folderName },
+        { icon: "↻", label: "Refresh Folder", kbd: "F5", action: () => loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false }) },
+        { icon: "📋", label: hasClip ? `${clipVerb} (${clipCount} item${clipCount === 1 ? "" : "s"})` : "Paste", kbd: "Ctrl+V", disabled: !hasClip, action: () => pasteClipboard() },
+        { sep: true },
+        { icon: "📁", label: "New Folder…", kbd: "Ctrl+Shift+N", action: () => openNewFolderDialog() },
+        { icon: "📝", label: "New Text File…", action: () => openNewTextFileDialog() },
+        { icon: "⬆", label: "Upload Files…", action: () => $("#fileUploadInput")?.click() },
+        { icon: "📤", label: "Upload Folder…", action: () => $("#folderUploadInput")?.click() },
+        { sep: true },
+        {
+          icon: "⊞",
+          label: `Grid View${state.viewMode === "grid" ? " ✓" : ""}`,
+          action: () => $("#btnViewGrid")?.click(),
+        },
+        {
+          icon: "🖼",
+          label: `Thumbnail View${state.viewMode === "thumbs" ? " ✓" : ""}`,
+          action: () => $("#btnViewThumbs")?.click(),
+        },
+        {
+          icon: "☰",
+          label: `List View${state.viewMode === "list" ? " ✓" : ""}`,
+          action: () => $("#btnViewList")?.click(),
+        },
+        {
+          icon: "🌳",
+          label: `${state.showTree ? "Hide" : "Show"} Folder Tree`,
+          action: () => setTreeVisible(!state.showTree),
+        },
+        {
+          icon: "◫",
+          label: `${state.twinPane ? "Disable" : "Enable"} Twin Pane View`,
+          action: () => setTwinPane(!state.twinPane),
+        },
+        { sep: true },
+        { icon: "↕", label: `Sort by Name${state.sortBy === "name" ? " ✓" : ""}`, action: () => setSort("name") },
+        { icon: "↕", label: `Sort by Size${state.sortBy === "size" ? " ✓" : ""}`, action: () => setSort("size") },
+        { icon: "↕", label: `Sort by Modified${state.sortBy === "date" ? " ✓" : ""}`, action: () => setSort("date") },
+        {
+          icon: "☑",
+          label: "Select All",
+          kbd: "Ctrl+A",
+          action: () => {
+            state.items.forEach((it) => state.selected.add(it.rel_path));
+            updateSelectionBar();
+            syncSelectionClasses();
+          },
+        },
+        { sep: true },
+        { icon: ">_", label: "Open Terminal Here", action: () => openFolderTerminalDialog() },
+        { icon: "📌", label: "Pin Current Folder", action: () => pinFolderToPool(null) },
+        { icon: "📄", label: "Copy Folder Path", action: () => copyToClipboardText(state.currentFullPath || buildItemFullPath(state.currentRelPath), "Copied folder path") },
+        { icon: "ℹ", label: "Folder Properties", action: () => openPropertiesDialog(null) },
+      ];
+    }
+
+    renderContextMenu(x, y, entries);
+  }
+
+  async function pasteClipboard(targetRelPath = state.currentRelPath, targetRootId = state.activeRootId) {
     const clip = state.clipboard;
     if (!clip || !clip.items.length) return;
 
@@ -1833,8 +4078,8 @@
           body: JSON.stringify({
             src_root_id: clip.rootId,
             src_rel_paths: clip.items,
-            dst_root_id: state.activeRootId,
-            dst_rel_path: state.currentRelPath,
+            dst_root_id: targetRootId,
+            dst_rel_path: targetRelPath,
             mode: clip.mode,
           }),
         });
@@ -1861,8 +4106,8 @@
               src_root_id: clip.rootId,
               src_rel_paths: clip.items,
               dst_node_id: state.activeNodeId,
-              dst_root_id: state.activeRootId,
-              dst_rel_path: state.currentRelPath,
+              dst_root_id: targetRootId,
+              dst_rel_path: targetRelPath,
               mode: clip.mode,
             }),
           }, "local");
@@ -1883,13 +4128,330 @@
     }
   }
 
-  // ==================== Media Hub ====================
-  async function loadMediaHub() {
-    if (!state.activeRootId) {
-      $("#mediaGrid").innerHTML = `<div class="empty-state">Select a drive in the sidebar to scan media.</div>`;
+  // ==================== Media Hub & Music Albums Playlist ====================
+  function findPinnedMusicShare() {
+    return state.drives.find(
+      (d) => d.pinned && (/music/i.test(d.name || "") || /\\music$|\/music$/i.test(d.path || ""))
+    ) || null;
+  }
+
+  function startPlaylistQueue(tracks, startIdx = 0, openModal = false) {
+    if (!tracks || !tracks.length) return;
+    const queue = tracks.map((t) => ({ root_id: t.root_id || state.activeRootId, ...t }));
+    const idx = Math.max(0, Math.min(queue.length - 1, startIdx));
+    state.audioQueue = queue;
+    state.audioIndex = idx;
+    state.audioRootId = queue[idx].root_id || state.activeRootId;
+    state.audioNodeId = state.activeNodeId;
+    if (openModal) {
+      openPreview(queue[idx], queue);
       return;
     }
-    $("#mediaGrid").innerHTML = `<div class="empty-state">Scanning media on selected drive…</div>`;
+    state.audioModalOpen = false;
+    $("#audioBar")?.classList.remove("hidden");
+    loadAudioTrack(idx, true);
+  }
+
+  // -------------------- Saved Playlists, Favorites, Queue & M3U --------------------
+  function _favKey(track, fallbackRoot = "") {
+    const r = (track?.root_id || fallbackRoot || state.activeRootId || "").toLowerCase();
+    const p = (track?.rel_path || "").replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    return `${r}::${p}`;
+  }
+
+  function isTrackFavorited(track, fallbackRoot = "") {
+    if (!track || !track.rel_path) return false;
+    return state.favoritesSet.has(_favKey(track, fallbackRoot));
+  }
+
+  async function loadPlaylists() {
+    try {
+      const data = await apiFetch("/playlists");
+      state.playlists = data.playlists || [];
+      state.favorites = data.favorites || [];
+      state.favoritesPlaylist = data.favorites_playlist || null;
+      state.favoritesSet = new Set(state.favorites.map((t) => _favKey(t)));
+    } catch (_) {
+      state.playlists = state.playlists || [];
+      state.favorites = state.favorites || [];
+    }
+  }
+
+  async function toggleTrackFavorite(track, fallbackRoot = "") {
+    if (!track || !track.rel_path) return;
+    const rootId = track.root_id || fallbackRoot || state.activeRootId;
+    try {
+      const res = await apiFetch("/playlists/favorites/toggle", {
+        method: "POST",
+        body: JSON.stringify({ track: { ...track, root_id: rootId }, default_root: rootId }),
+      });
+      state.favorites = res.favorites || [];
+      state.favoritesSet = new Set(state.favorites.map((t) => _favKey(t)));
+      await loadPlaylists();
+      toast(res.favorited ? `Liked "${trackDisplayName(track)}"` : `Removed from Favorites`, "success");
+      renderAlbumsToolbar();
+      if (state.mediaBrowseMode === "playlists") {
+        renderAlbumDetail();
+        renderPlaylistsGrid();
+      } else {
+        document.querySelectorAll(`[data-fav-key="${CSS.escape(_favKey(track, rootId))}"]`).forEach((btn) => {
+          btn.classList.toggle("is-fav", !!res.favorited);
+          btn.textContent = res.favorited ? "♥" : "♡";
+        });
+      }
+      syncAudioUI();
+    } catch (err) {
+      toast(`Could not update favorite: ${err.message}`, "error");
+    }
+  }
+
+  function enqueueTrack(track, playNext = true) {
+    if (!track || !track.rel_path) return;
+    const item = { root_id: track.root_id || state.activeRootId, ...track };
+    if (!state.audioQueue.length) {
+      startPlaylistQueue([item], 0, false);
+      toast(`Playing "${trackDisplayName(item)}"`, "info");
+      return;
+    }
+    if (playNext) {
+      const insertAt = Math.min(state.audioQueue.length, Math.max(0, state.audioIndex + 1));
+      state.audioQueue.splice(insertAt, 0, item);
+      toast(`Queued next: "${trackDisplayName(item)}"`, "info");
+    } else {
+      state.audioQueue.push(item);
+      toast(`Added to queue: "${trackDisplayName(item)}"`, "info");
+    }
+    syncAudioUI();
+    if (state.audioModalOpen) renderAudioModalPlayer();
+  }
+
+  function openAddToPlaylistModal(tracks, suggestedName = "My Playlist", fallbackRoot = "") {
+    const cleanTracks = (tracks || []).map((t) => ({ root_id: t.root_id || fallbackRoot || state.activeRootId, ...t }));
+    if (!cleanTracks.length) return;
+    const plItems = state.playlists.length
+      ? state.playlists
+          .map(
+            (p) => `
+          <button type="button" class="playlist-picker-item" data-pick-pl="${esc(p.id)}">
+            <span><strong>${esc(p.name)}</strong></span>
+            <span class="muted">${p.track_count} songs</span>
+          </button>`
+          )
+          .join("")
+      : `<div class="muted" style="font-size:0.82rem;">No saved playlists yet — create your first one below.</div>`;
+
+    openDialog(
+      `Add ${cleanTracks.length === 1 ? "Song" : `${cleanTracks.length} Songs`} to Playlist`,
+      `
+      <div class="form-stack">
+        <div class="muted" style="font-size:0.82rem;">Choose an existing playlist:</div>
+        <div class="playlist-picker-list">${plItems}</div>
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px;display:flex;gap:8px;">
+          <input id="newPlNameInput" type="text" placeholder="Or create new playlist name…" value="${esc(suggestedName)}" style="flex:1;" />
+          <button type="button" id="btnCreateAndAddPl" class="btn btn-primary btn-sm">+ Create &amp; Add</button>
+        </div>
+      </div>`
+    );
+
+    $("#dialogBody")?.querySelectorAll("[data-pick-pl]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.dataset.pickPl;
+        try {
+          const r = await apiFetch(`/playlists/${encodeURIComponent(pid)}/tracks`, {
+            method: "POST",
+            body: JSON.stringify({ tracks: cleanTracks, default_root: fallbackRoot || state.activeRootId }),
+          });
+          await loadPlaylists();
+          closeModal("dialogModal");
+          toast(`Added ${r.playlist?.added ?? cleanTracks.length} song(s) to "${r.playlist?.name}"`, "success");
+          renderAlbumsToolbar();
+          if (state.mediaBrowseMode === "playlists") {
+            renderAlbumDetail();
+            renderPlaylistsGrid();
+          }
+        } catch (err) {
+          toast(`Failed to add: ${err.message}`, "error");
+        }
+      });
+    });
+
+    $("#btnCreateAndAddPl")?.addEventListener("click", async () => {
+      const name = ($("#newPlNameInput")?.value || "").trim();
+      if (!name) return toast("Enter a playlist name", "error");
+      try {
+        const r = await apiFetch("/playlists", {
+          method: "POST",
+          body: JSON.stringify({ name, tracks: cleanTracks, default_root: fallbackRoot || state.activeRootId }),
+        });
+        await loadPlaylists();
+        closeModal("dialogModal");
+        toast(`Created playlist "${r.playlist?.name}" (${cleanTracks.length} songs)`, "success");
+        renderAlbumsToolbar();
+        if (state.mediaBrowseMode === "playlists") {
+          state.activePlaylistId = r.playlist?.id || null;
+          renderAlbumDetail();
+          renderPlaylistsGrid();
+        }
+      } catch (err) {
+        toast(`Create failed: ${err.message}`, "error");
+      }
+    });
+  }
+
+  function promptCreatePlaylist() {
+    openDialog(
+      "Create New Playlist",
+      `
+      <div class="form-stack">
+        <label>Playlist Name
+          <input id="createPlName" type="text" placeholder="e.g. Morning Ilaiyaraaja, ARR Classics…" autofocus />
+        </label>
+        <div class="card-actions" style="justify-content:flex-end;">
+          <button type="button" id="btnCancelCreatePl" class="btn btn-ghost btn-sm">Cancel</button>
+          <button type="button" id="btnConfirmCreatePl" class="btn btn-primary btn-sm">Create Playlist</button>
+        </div>
+      </div>`
+    );
+    $("#btnCancelCreatePl")?.addEventListener("click", () => closeModal("dialogModal"));
+    $("#btnConfirmCreatePl")?.addEventListener("click", async () => {
+      const name = ($("#createPlName")?.value || "").trim();
+      if (!name) return toast("Enter a playlist name", "error");
+      try {
+        const r = await apiFetch("/playlists", { method: "POST", body: JSON.stringify({ name, tracks: [] }) });
+        await loadPlaylists();
+        closeModal("dialogModal");
+        state.activePlaylistId = r.playlist?.id || null;
+        renderAlbumsToolbar();
+        renderAlbumDetail();
+        renderPlaylistsGrid();
+        toast(`Created "${name}"`, "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function openImportM3UModal() {
+    openDialog(
+      "Import .m3u / .m3u8 Playlist",
+      `
+      <div class="form-stack">
+        <label>Playlist Name
+          <input id="m3uPlName" type="text" placeholder="Imported Playlist" />
+        </label>
+        <label>Choose .m3u / .m3u8 file from your device
+          <input id="m3uFileInput" type="file" accept=".m3u,.m3u8,text/plain" />
+        </label>
+        <label>Or paste .m3u paths / URLs directly
+          <textarea id="m3uTextInput" rows="6" placeholder="D:\\Music\\Movie Songs\\Roja\\01.mp3&#10;Movie Songs/Bombay/01.mp3"></textarea>
+        </label>
+        <div class="card-actions" style="justify-content:flex-end;">
+          <button type="button" id="btnCancelM3U" class="btn btn-ghost btn-sm">Cancel</button>
+          <button type="button" id="btnConfirmM3U" class="btn btn-primary btn-sm">📥 Import Playlist</button>
+        </div>
+      </div>`
+    );
+    $("#m3uFileInput")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      if (!$("#m3uPlName").value.trim()) $("#m3uPlName").value = f.name.replace(/\.(m3u8?|txt)$/i, "");
+      $("#m3uTextInput").value = await f.text();
+    });
+    $("#btnCancelM3U")?.addEventListener("click", () => closeModal("dialogModal"));
+    $("#btnConfirmM3U")?.addEventListener("click", async () => {
+      const name = ($("#m3uPlName")?.value || "").trim() || "Imported Playlist";
+      const content = ($("#m3uTextInput")?.value || "").trim();
+      if (!content) return toast("Select or paste an .m3u file first", "error");
+      try {
+        const r = await apiFetch("/playlists/import-m3u", {
+          method: "POST",
+          body: JSON.stringify({ name, content, default_root: state.activeRootId }),
+        });
+        await loadPlaylists();
+        closeModal("dialogModal");
+        state.activePlaylistId = r.playlist?.id || null;
+        renderAlbumsToolbar();
+        renderAlbumDetail();
+        renderPlaylistsGrid();
+        toast(`Imported "${r.playlist?.name}" (${r.playlist?.imported_count || 0} songs matched)`, "success");
+      } catch (err) {
+        toast(`Import failed: ${err.message}`, "error");
+      }
+    });
+  }
+
+  function shuffleArray(list) {
+    const arr = list.slice();
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  async function loadMediaHub(forceRescan = false) {
+    const grid = $("#mediaGrid");
+    const toolbar = $("#mediaAlbumsToolbar");
+    const detail = $("#mediaAlbumDetail");
+
+    if (state.mediaFilter === "albums") {
+      // Auto-select pinned Music share on first visit to Albums if currently on another default drive
+      const musicShare = findPinnedMusicShare();
+      if (musicShare && (!state.activeRootId || (!state.mediaAlbumsAutoSelected && state.activeRootId !== musicShare.id && !state.currentRelPath))) {
+        state.activeRootId = musicShare.id;
+        state.currentRelPath = "";
+        state.mediaAlbumsAutoSelected = true;
+        renderSidebarDrives();
+      }
+      if (!state.activeRootId) {
+        toolbar?.classList.add("hidden");
+        detail?.classList.add("hidden");
+        grid.classList.remove("albums-grid");
+        grid.innerHTML = `<div class="empty-state">Select a Music share or drive in the sidebar to load albums.</div>`;
+        return;
+      }
+      grid.classList.add("albums-grid");
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Scanning music albums, tags &amp; cover art…</div>`;
+      try {
+        const params = new URLSearchParams({
+          root_id: state.activeRootId,
+          rel_path: state.currentRelPath,
+        });
+        if (forceRescan) params.set("rescan", "true");
+        const [data] = await Promise.all([
+          apiFetch(`/media/albums?${params.toString()}`),
+          loadPlaylists(),
+        ]);
+        state.mediaAlbums = data.albums || [];
+        state.mediaAlbumCategories = data.categories || [];
+        state.mediaArtists = data.artists || [];
+        state.mediaMissingArtCount = Number(data.missing_art_count || 0);
+        if (state.activeAlbumId && !state.mediaAlbums.some((a) => a.id === state.activeAlbumId)) {
+          state.activeAlbumId = null;
+        }
+        renderAlbumsToolbar();
+        renderAlbumDetail();
+        renderAlbumsContent();
+      } catch (e) {
+        toolbar?.classList.add("hidden");
+        detail?.classList.add("hidden");
+        const msg = /404|not found/i.test(String(e.message || ""))
+          ? "Restart the HomeLAN Suite service (HomeLANSuite-Boot) once to activate the new Albums &amp; Cover Art API."
+          : esc(e.message);
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">⚠️ ${msg}</div>`;
+      }
+      return;
+    }
+
+    toolbar?.classList.add("hidden");
+    detail?.classList.add("hidden");
+    grid.classList.remove("albums-grid");
+
+    if (!state.activeRootId) {
+      grid.innerHTML = `<div class="empty-state">Select a drive in the sidebar to scan media.</div>`;
+      return;
+    }
+    grid.innerHTML = `<div class="empty-state">Scanning media on selected drive…</div>`;
     try {
       const params = new URLSearchParams({
         root_id: state.activeRootId,
@@ -1900,8 +4462,723 @@
       state.mediaItems = data.items || [];
       renderMediaGrid();
     } catch (e) {
-      $("#mediaGrid").innerHTML = `<div class="empty-state">⚠️ ${esc(e.message)}</div>`;
+      grid.innerHTML = `<div class="empty-state">⚠️ ${esc(e.message)}</div>`;
     }
+  }
+
+  function getFilteredAlbums() {
+    const q = (state.mediaAlbumSearch || "").trim().toLowerCase();
+    return state.mediaAlbums.filter((alb) => {
+      if (state.mediaAlbumCategory !== "all" && alb.category_label !== state.mediaAlbumCategory) {
+        return false;
+      }
+      if (!q) return true;
+      if (
+        (alb.title || "").toLowerCase().includes(q) ||
+        (alb.artist || "").toLowerCase().includes(q) ||
+        (alb.category_label || "").toLowerCase().includes(q) ||
+        (alb.folder_name || "").toLowerCase().includes(q)
+      ) return true;
+      return (alb.tracks || []).some(
+        (t) =>
+          (t.title || t.name || "").toLowerCase().includes(q) ||
+          (t.artist || "").toLowerCase().includes(q) ||
+          (t.album || "").toLowerCase().includes(q)
+      );
+    });
+  }
+
+  function getFilteredSongs() {
+    const q = (state.mediaAlbumSearch || "").trim().toLowerCase();
+    const out = [];
+    for (const alb of state.mediaAlbums) {
+      if (state.mediaAlbumCategory !== "all" && alb.category_label !== state.mediaAlbumCategory) continue;
+      for (const t of alb.tracks || []) {
+        if (q) {
+          const hay = `${t.title || t.name || ""} ${t.artist || ""} ${t.album || ""} ${t.year || ""} ${alb.title || ""}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  function renderAlbumsToolbar() {
+    const toolbar = $("#mediaAlbumsToolbar");
+    if (!toolbar) return;
+    toolbar.classList.remove("hidden");
+
+    const totalTracks = state.mediaAlbums.reduce((sum, a) => sum + (a.track_count || 0), 0);
+    const shareOpts = state.drives
+      .filter((d) => !d.unmounted && d.mounted !== false && d.kind !== "cloud")
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === state.activeRootId ? "selected" : ""}>${esc(d.name)}${d.pinned ? " (Share)" : ""}</option>`)
+      .join("");
+
+    const catPills = [
+      `<button type="button" class="album-group-pill ${state.mediaAlbumCategory === "all" ? "active" : ""}" data-acat="all">All (${state.mediaAlbums.length})</button>`,
+      ...state.mediaAlbumCategories.map(
+        (c) => `<button type="button" class="album-group-pill ${state.mediaAlbumCategory === c.name ? "active" : ""}" data-acat="${esc(c.name)}">${esc(c.name)} (${c.count})</button>`
+      ),
+    ].join("");
+
+    const fetchBtnLabel = state.mediaMissingArtCount > 0
+      ? `🎨 Fetch Missing Covers (${state.mediaMissingArtCount})`
+      : "🎨 Refresh Covers";
+
+    toolbar.innerHTML = `
+      <div class="albums-toolbar-top">
+        <div class="albums-source-row">
+          <select id="albumsDriveSelect" class="select-ctrl" title="Music Folder / Share">${shareOpts}</select>
+          <div class="albums-browse-tabs" role="tablist">
+            <button type="button" class="albums-browse-tab ${state.mediaBrowseMode === "albums" ? "active" : ""}" data-bmode="albums">💿 Albums (${state.mediaAlbums.length})</button>
+            <button type="button" class="albums-browse-tab ${state.mediaBrowseMode === "artists" ? "active" : ""}" data-bmode="artists">🎤 Artists (${state.mediaArtists.length})</button>
+            <button type="button" class="albums-browse-tab ${state.mediaBrowseMode === "songs" ? "active" : ""}" data-bmode="songs">🎶 Songs (${totalTracks})</button>
+            <button type="button" class="albums-browse-tab ${state.mediaBrowseMode === "playlists" ? "active" : ""}" data-bmode="playlists">🎵 Playlists (${state.playlists.length + (state.favorites.length ? 1 : 0)})</button>
+          </div>
+        </div>
+        <div class="albums-source-row">
+          <input id="albumsSearchInput" class="albums-search-input" type="search" value="${esc(state.mediaAlbumSearch)}" placeholder="Search albums, artists, songs…" />
+          <button type="button" id="btnFetchCovers" class="btn btn-ghost btn-sm" title="Download high-resolution official cover art for albums">${fetchBtnLabel}</button>
+          <button type="button" id="btnAlbumsPlayAll" class="btn btn-primary btn-sm">▶ Play All</button>
+          <button type="button" id="btnAlbumsShuffleAll" class="btn btn-ghost btn-sm">🔀 Shuffle</button>
+        </div>
+      </div>
+      ${state.mediaBrowseMode !== "artists" && state.mediaBrowseMode !== "playlists" && state.mediaAlbumCategories.length ? `<div class="albums-group-pills">${catPills}</div>` : ""}`;
+
+    $("#albumsDriveSelect")?.addEventListener("change", (e) => {
+      state.activeRootId = e.target.value;
+      state.currentRelPath = "";
+      state.mediaAlbumsAutoSelected = true;
+      state.mediaAlbumCategory = "all";
+      state.activeAlbumId = null;
+      state.activeArtistName = null;
+      renderSidebarDrives();
+      loadMediaHub(false);
+    });
+    toolbar.querySelectorAll(".albums-browse-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        state.mediaBrowseMode = tab.dataset.bmode;
+        if (state.mediaBrowseMode !== "albums") state.activeAlbumId = null;
+        if (state.mediaBrowseMode !== "artists") {
+          state.activeArtistName = null;
+          state.activeArtistAlbumKey = null;
+        }
+        if (state.mediaBrowseMode !== "playlists") state.activePlaylistId = null;
+        renderAlbumsToolbar();
+        renderAlbumDetail();
+        renderAlbumsContent();
+      });
+    });
+    $("#albumsSearchInput")?.addEventListener("input", (e) => {
+      state.mediaAlbumSearch = e.target.value;
+      renderAlbumsContent();
+    });
+    $("#btnFetchCovers")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "⏳ Fetching covers…";
+      try {
+        const params = new URLSearchParams({ root_id: state.activeRootId, rel_path: state.currentRelPath });
+        const r = await apiFetch(`/media/fetch-covers?${params.toString()}`, { method: "POST" });
+        toast(`Fetched ${r.fetched || 0} new album covers (${r.cached || 0} cached)!`, "success");
+        await loadMediaHub(true);
+      } catch (err) {
+        toast(`Cover fetch failed: ${err.message}`, "error");
+        btn.disabled = false;
+        btn.textContent = fetchBtnLabel;
+      }
+    });
+    $("#btnAlbumsPlayAll")?.addEventListener("click", () => {
+      const tracks = state.mediaBrowseMode === "songs"
+        ? getFilteredSongs()
+        : getFilteredAlbums().flatMap((a) => a.tracks || []);
+      if (tracks.length) startPlaylistQueue(tracks, 0, true);
+    });
+    $("#btnAlbumsShuffleAll")?.addEventListener("click", () => {
+      const tracks = state.mediaBrowseMode === "songs"
+        ? getFilteredSongs()
+        : getFilteredAlbums().flatMap((a) => a.tracks || []);
+      if (tracks.length) startPlaylistQueue(shuffleArray(tracks), 0, true);
+    });
+    toolbar.querySelectorAll(".album-group-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        state.mediaAlbumCategory = pill.dataset.acat;
+        toolbar.querySelectorAll(".album-group-pill").forEach((p) => p.classList.toggle("active", p === pill));
+        renderAlbumsContent();
+      });
+    });
+  }
+
+  function renderPlaylistRowsHtml(tracks, fallbackTitle = "Music", fallbackArtRel = "", fallbackArtCache = "", opts = {}) {
+    const currTrack = currentAudioTrack();
+    const audio = $("#globalAudio");
+    const isPlaying = audio && !audio.paused && !audio.ended && !!audio.getAttribute("src");
+    const editablePlId = opts.playlistId || "";
+    const canReorder = Boolean(editablePlId && editablePlId !== "favorites");
+    return tracks.map((t, i) => {
+      const tRoot = t.root_id || state.activeRootId;
+      const isCurr = currTrack && currTrack.rel_path === t.rel_path && (currTrack.root_id || state.audioRootId) === tRoot;
+      const spec = trackArtSpec(t);
+      const artRel = spec.relPath || fallbackArtRel;
+      const artCache = spec.cacheFile || fallbackArtCache;
+      const sub = trackMetaLine(t) || fallbackTitle;
+      const fav = isTrackFavorited(t, tRoot);
+      const fkey = _favKey(t, tRoot);
+      return `
+        <div class="album-track-row-wrap">
+          <button type="button" class="album-track-row ${isCurr ? "playing" : ""}" data-tidx="${i}" data-rel-path="${esc(t.rel_path)}" data-track-num="${i + 1}">
+            <span class="album-track-num">${isCurr ? (isPlaying ? "▶" : "⏸") : i + 1}</span>
+            <span class="album-track-thumb">${albumArtMarkup(state.activeNodeId, tRoot, artRel, t.album || fallbackTitle, "", artCache)}</span>
+            <span class="album-track-main">
+              <span class="album-track-name">${esc(trackDisplayName(t))}</span>
+              <span class="muted" style="font-size:0.74rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sub)}</span>
+            </span>
+            <span class="album-track-meta">${esc((t.ext || "").replace(".", "").toUpperCase())} • ${formatBytes(t.size)}</span>
+          </button>
+          <div class="track-row-actions">
+            <button type="button" class="track-act-btn ${fav ? "is-fav" : ""}" data-act="fav" data-tidx="${i}" data-fav-key="${esc(fkey)}" title="${fav ? "Remove from Favorites" : "Add to Favorites"}">${fav ? "♥" : "♡"}</button>
+            <button type="button" class="track-act-btn" data-act="next" data-tidx="${i}" title="Play Next in Queue">⏭</button>
+            <button type="button" class="track-act-btn" data-act="addpl" data-tidx="${i}" title="Add to Playlist">➕</button>
+            ${canReorder && i > 0 ? `<button type="button" class="track-act-btn" data-act="up" data-tidx="${i}" title="Move Up">▲</button>` : ""}
+            ${canReorder && i < tracks.length - 1 ? `<button type="button" class="track-act-btn" data-act="down" data-tidx="${i}" title="Move Down">▼</button>` : ""}
+            ${editablePlId ? `<button type="button" class="track-act-btn danger" data-act="rmpl" data-tidx="${i}" title="Remove from Playlist">✕</button>` : ""}
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  function bindTrackRowEvents(container, tracks, opts = {}) {
+    if (!container) return;
+    const editablePlId = opts.playlistId || "";
+    container.querySelectorAll(".album-track-row").forEach((row) => {
+      row.addEventListener("click", () => startPlaylistQueue(tracks, Number(row.dataset.tidx), false));
+    });
+    container.querySelectorAll(".track-act-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.tidx);
+        const t = tracks[idx];
+        const act = btn.dataset.act;
+        if (!t) return;
+        if (act === "fav") {
+          await toggleTrackFavorite(t, t.root_id || state.activeRootId);
+        } else if (act === "next") {
+          enqueueTrack(t, true);
+        } else if (act === "addpl") {
+          openAddToPlaylistModal([t], trackDisplayName(t), t.root_id || state.activeRootId);
+        } else if (act === "rmpl" && editablePlId) {
+          try {
+            await apiFetch(`/playlists/${encodeURIComponent(editablePlId)}/tracks/${idx}`, { method: "DELETE" });
+            await loadPlaylists();
+            renderAlbumsToolbar();
+            renderAlbumDetail();
+            renderPlaylistsGrid();
+            toast("Removed track from playlist", "info");
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        } else if ((act === "up" || act === "down") && editablePlId) {
+          const targetIdx = act === "up" ? idx - 1 : idx + 1;
+          if (targetIdx < 0 || targetIdx >= tracks.length) return;
+          const reordered = tracks.slice();
+          [reordered[idx], reordered[targetIdx]] = [reordered[targetIdx], reordered[idx]];
+          try {
+            await apiFetch(`/playlists/${encodeURIComponent(editablePlId)}`, {
+              method: "PUT",
+              body: JSON.stringify({ tracks: reordered, default_root: state.activeRootId }),
+            });
+            await loadPlaylists();
+            renderAlbumDetail();
+            renderPlaylistsGrid();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        }
+      });
+    });
+  }
+
+  function renderAlbumDetail() {
+    const detail = $("#mediaAlbumDetail");
+    if (!detail) return;
+
+    // Saved Playlist / Favorites detail mode
+    if (state.mediaBrowseMode === "playlists" && state.activePlaylistId) {
+      const pl = state.activePlaylistId === "favorites"
+        ? state.favoritesPlaylist
+        : state.playlists.find((p) => p.id === state.activePlaylistId);
+      if (!pl) {
+        detail.classList.add("hidden");
+        detail.innerHTML = "";
+        return;
+      }
+      const isFavPl = pl.id === "favorites";
+      const fakeAlb = {
+        title: pl.name,
+        category_label: isFavPl ? "FAVORITES" : "PLAYLIST",
+        is_compilation: true,
+        art_rel_path: pl.art_rel_path || "",
+        art_cache_file: pl.art_cache_file || "",
+        collage_arts: pl.collage_arts || [],
+      };
+      const coverRoot = pl.art_root_id || state.activeRootId;
+      detail.classList.remove("hidden");
+      detail.innerHTML = `
+        <div class="album-detail-hero">
+          <div class="album-detail-cover">
+            ${albumCardArtMarkup(state.activeNodeId, coverRoot, fakeAlb)}
+          </div>
+          <div class="album-detail-info">
+            <div class="album-detail-kicker">${isFavPl ? "♥ Smart Playlist" : "🎵 Saved Custom Playlist"} • Synced with UPnP/DLNA</div>
+            <h3 class="album-detail-title">${isFavPl ? "♥ " : ""}${esc(pl.name)}</h3>
+            <div class="muted">${pl.track_count} ${pl.track_count === 1 ? "song" : "songs"} • ${formatBytes(pl.total_size)}</div>
+            <div class="card-actions" style="margin-top:6px;">
+              <button type="button" id="btnDetailPlayAlbum" class="btn btn-primary btn-sm" ${!pl.tracks.length ? "disabled" : ""}>▶ Play All</button>
+              <button type="button" id="btnDetailShuffleAlbum" class="btn btn-ghost btn-sm" ${!pl.tracks.length ? "disabled" : ""}>🔀 Shuffle</button>
+              <button type="button" id="btnDetailOpenModal" class="btn btn-ghost btn-sm" ${!pl.tracks.length ? "disabled" : ""}>🎵 Full Player</button>
+              <a class="btn btn-ghost btn-sm" href="${state.activeNodeId === "local" ? "/api" : `/api/peer/${encodeURIComponent(state.activeNodeId)}`}/playlists/${encodeURIComponent(pl.id)}/m3u" download>📤 Export .m3u8</a>
+              ${!isFavPl ? `<button type="button" id="btnRenamePl" class="btn btn-ghost btn-sm">✏ Rename</button>` : ""}
+              ${!isFavPl ? `<button type="button" id="btnDeletePl" class="btn btn-danger btn-sm">🗑 Delete</button>` : ""}
+              <button type="button" id="btnDetailCloseAlbum" class="btn btn-ghost btn-sm">✕ Close</button>
+            </div>
+          </div>
+        </div>
+        <div class="album-playlist-list">
+          ${pl.tracks.length
+            ? renderPlaylistRowsHtml(pl.tracks, pl.name, "", "", { playlistId: pl.id })
+            : `<div class="empty-state">No songs yet. Click <strong>➕</strong> on any song, album, or artist to add it here.</div>`}
+        </div>`;
+
+      $("#btnDetailPlayAlbum")?.addEventListener("click", () => startPlaylistQueue(pl.tracks, 0, false));
+      $("#btnDetailShuffleAlbum")?.addEventListener("click", () => startPlaylistQueue(shuffleArray(pl.tracks), 0, false));
+      $("#btnDetailOpenModal")?.addEventListener("click", () => startPlaylistQueue(pl.tracks, 0, true));
+      $("#btnDetailCloseAlbum")?.addEventListener("click", () => {
+        state.activePlaylistId = null;
+        renderAlbumDetail();
+        renderPlaylistsGrid();
+      });
+      $("#btnRenamePl")?.addEventListener("click", async () => {
+        const nextName = window.prompt("Rename playlist:", pl.name);
+        if (!nextName || !nextName.trim() || nextName.trim() === pl.name) return;
+        try {
+          await apiFetch(`/playlists/${encodeURIComponent(pl.id)}`, {
+            method: "PUT",
+            body: JSON.stringify({ name: nextName.trim() }),
+          });
+          await loadPlaylists();
+          renderAlbumDetail();
+          renderPlaylistsGrid();
+          toast(`Renamed to "${nextName.trim()}"`, "success");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+      $("#btnDeletePl")?.addEventListener("click", async () => {
+        if (!window.confirm(`Delete playlist "${pl.name}"? (Your music files on disk are NOT deleted.)`)) return;
+        try {
+          await apiFetch(`/playlists/${encodeURIComponent(pl.id)}`, { method: "DELETE" });
+          state.activePlaylistId = null;
+          await loadPlaylists();
+          renderAlbumsToolbar();
+          renderAlbumDetail();
+          renderPlaylistsGrid();
+          toast(`Deleted playlist "${pl.name}"`, "info");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+      bindTrackRowEvents(detail, pl.tracks, { playlistId: pl.id });
+      return;
+    }
+
+    // Artist detail mode -> shows artist portrait + individual album folders (or selected album tracks)
+    if (state.mediaBrowseMode === "artists" && state.activeArtistName) {
+      const artistObj = state.mediaArtists.find((a) => a.name === state.activeArtistName);
+      const artistTracks = [];
+      const albumGroups = new Map();
+      const normKey = (s) =>
+        String(s || "")
+          .toLowerCase()
+          .replace(/\b(ost|original motion picture soundtrack|soundtrack|tamil|hindi)\b/g, " ")
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim();
+
+      for (const alb of state.mediaAlbums) {
+        for (const t of alb.tracks || []) {
+          if (t.artist !== state.activeArtistName) continue;
+          artistTracks.push(t);
+          const rawTitle = (t.album || alb.title || "Unknown Album").trim();
+          const key = normKey(rawTitle) || normKey(alb.title) || alb.id;
+          if (!albumGroups.has(key)) {
+            albumGroups.set(key, {
+              key,
+              title: alb.is_compilation ? rawTitle : alb.title,
+              art_rel_path: t.art_rel_path || (!alb.is_compilation ? alb.art_rel_path || "" : ""),
+              art_cache_file: t.art_cache_file || (!alb.is_compilation ? alb.art_cache_file || "" : ""),
+              folder: alb.folder || "",
+              tracks: [],
+            });
+          } else if (!alb.is_compilation) {
+            const g = albumGroups.get(key);
+            g.title = alb.title;
+            if (alb.art_cache_file) {
+              g.art_cache_file = alb.art_cache_file;
+              g.art_rel_path = "";
+            }
+          }
+          albumGroups.get(key).tracks.push(t);
+        }
+      }
+
+      if (!artistTracks.length) {
+        detail.classList.add("hidden");
+        detail.innerHTML = "";
+        return;
+      }
+
+      const artistAlbums = Array.from(albumGroups.values()).sort((a, b) => a.title.localeCompare(b.title));
+      const selectedSub = state.activeArtistAlbumKey
+        ? artistAlbums.find((g) => g.key === state.activeArtistAlbumKey)
+        : null;
+
+      detail.classList.remove("hidden");
+
+      if (selectedSub) {
+        detail.innerHTML = `
+          <div class="album-detail-hero">
+            <div class="album-detail-cover">
+              ${albumArtMarkup(state.activeNodeId, state.activeRootId, selectedSub.art_rel_path || "", selectedSub.title, "ALBUM", selectedSub.art_cache_file || "")}
+            </div>
+            <div class="album-detail-info">
+              <div class="album-detail-kicker">${esc(state.activeArtistName)} • Individual Album</div>
+              <h3 class="album-detail-title">${esc(selectedSub.title)}</h3>
+              <div class="muted">${selectedSub.tracks.length} ${selectedSub.tracks.length === 1 ? "song" : "songs"}</div>
+              <div class="card-actions" style="margin-top:6px;">
+                <button type="button" id="btnBackToArtistAlbums" class="btn btn-ghost btn-sm">← All ${esc(state.activeArtistName)} Albums</button>
+                <button type="button" id="btnDetailPlayAlbum" class="btn btn-primary btn-sm">▶ Play Album</button>
+                <button type="button" id="btnDetailShuffleAlbum" class="btn btn-ghost btn-sm">🔀 Shuffle</button>
+                <button type="button" id="btnDetailAddToPl" class="btn btn-ghost btn-sm">➕ Playlist</button>
+                <button type="button" id="btnDetailCloseAlbum" class="btn btn-ghost btn-sm">✕ Close</button>
+              </div>
+            </div>
+          </div>
+          <div class="album-playlist-list">${renderPlaylistRowsHtml(selectedSub.tracks, selectedSub.title, selectedSub.art_rel_path || "", selectedSub.art_cache_file || "")}</div>`;
+
+        $("#btnBackToArtistAlbums")?.addEventListener("click", () => {
+          state.activeArtistAlbumKey = null;
+          renderAlbumDetail();
+        });
+        $("#btnDetailPlayAlbum")?.addEventListener("click", () => startPlaylistQueue(selectedSub.tracks, 0, false));
+        $("#btnDetailShuffleAlbum")?.addEventListener("click", () => startPlaylistQueue(shuffleArray(selectedSub.tracks), 0, false));
+        $("#btnDetailAddToPl")?.addEventListener("click", () => openAddToPlaylistModal(selectedSub.tracks, selectedSub.title, state.activeRootId));
+        $("#btnDetailCloseAlbum")?.addEventListener("click", () => {
+          state.activeArtistName = null;
+          state.activeArtistAlbumKey = null;
+          renderAlbumDetail();
+          renderAlbumsContent();
+        });
+        bindTrackRowEvents(detail, selectedSub.tracks);
+        return;
+      }
+
+      const albumCardsHtml = artistAlbums
+        .map(
+          (g) => `
+          <div class="album-card artist-subalbum-card" data-subkey="${esc(g.key)}">
+            <div class="album-art-box">
+              ${albumArtMarkup(state.activeNodeId, state.activeRootId, g.art_rel_path || "", g.title, "ALBUM", g.art_cache_file || "")}
+              <span class="album-track-badge">${g.tracks.length} ${g.tracks.length === 1 ? "song" : "songs"}</span>
+              <button type="button" class="album-play-fab" data-play-subkey="${esc(g.key)}" title="Play ${esc(g.title)}">▶</button>
+            </div>
+            <div class="album-meta">
+              <div class="album-title" title="${esc(g.title)}">${esc(g.title)}</div>
+              <div class="album-sub">${g.tracks.length} ${g.tracks.length === 1 ? "song" : "songs"}</div>
+            </div>
+          </div>`
+        )
+        .join("");
+
+      detail.innerHTML = `
+        <div class="album-detail-hero">
+          <div class="album-detail-cover" style="border-radius:50%;overflow:hidden;">
+            ${albumArtMarkup(state.activeNodeId, state.activeRootId, artistObj?.art_rel_path || "", state.activeArtistName, "ARTIST", artistObj?.art_cache_file || "")}
+          </div>
+          <div class="album-detail-info">
+            <div class="album-detail-kicker">Composer / Artist</div>
+            <h3 class="album-detail-title">${esc(state.activeArtistName)}</h3>
+            <div class="muted">${artistAlbums.length} ${artistAlbums.length === 1 ? "album" : "albums"} • ${artistTracks.length} songs</div>
+            <div class="card-actions" style="margin-top:6px;">
+              <button type="button" id="btnDetailPlayAlbum" class="btn btn-primary btn-sm">▶ Play All</button>
+              <button type="button" id="btnDetailShuffleAlbum" class="btn btn-ghost btn-sm">🔀 Shuffle</button>
+              <button type="button" id="btnDetailOpenModal" class="btn btn-ghost btn-sm">🎵 Full Player</button>
+              <button type="button" id="btnDetailAddToPl" class="btn btn-ghost btn-sm">➕ Playlist</button>
+              <button type="button" id="btnDetailCloseAlbum" class="btn btn-ghost btn-sm">✕ Close</button>
+            </div>
+          </div>
+        </div>
+        <div class="albums-grid" style="margin-top:12px;">${albumCardsHtml}</div>`;
+
+      $("#btnDetailPlayAlbum")?.addEventListener("click", () => startPlaylistQueue(artistTracks, 0, false));
+      $("#btnDetailShuffleAlbum")?.addEventListener("click", () => startPlaylistQueue(shuffleArray(artistTracks), 0, false));
+      $("#btnDetailOpenModal")?.addEventListener("click", () => startPlaylistQueue(artistTracks, 0, true));
+      $("#btnDetailAddToPl")?.addEventListener("click", () => openAddToPlaylistModal(artistTracks, state.activeArtistName, state.activeRootId));
+      $("#btnDetailCloseAlbum")?.addEventListener("click", () => {
+        state.activeArtistName = null;
+        state.activeArtistAlbumKey = null;
+        renderAlbumDetail();
+        renderAlbumsContent();
+      });
+      detail.querySelectorAll(".artist-subalbum-card").forEach((card) => {
+        card.addEventListener("click", (e) => {
+          if (e.target.closest(".album-play-fab")) return;
+          state.activeArtistAlbumKey = card.dataset.subkey;
+          renderAlbumDetail();
+        });
+      });
+      detail.querySelectorAll("[data-play-subkey]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const g = artistAlbums.find((x) => x.key === btn.dataset.playSubkey);
+          if (g && g.tracks.length) startPlaylistQueue(g.tracks, 0, false);
+        });
+      });
+      return;
+    }
+
+    const album = state.mediaAlbums.find((a) => a.id === state.activeAlbumId);
+    if (!album) {
+      detail.classList.add("hidden");
+      detail.innerHTML = "";
+      return;
+    }
+
+    const subtitleParts = [
+      album.artist,
+      album.year,
+      `${album.track_count} ${album.track_count === 1 ? "song" : "songs"}`,
+      formatBytes(album.total_size),
+    ].filter(Boolean);
+
+    detail.classList.remove("hidden");
+    detail.innerHTML = `
+      <div class="album-detail-hero">
+        <div class="album-detail-cover">
+          ${albumCardArtMarkup(state.activeNodeId, state.activeRootId, album)}
+        </div>
+        <div class="album-detail-info">
+          <div class="album-detail-kicker">${esc(album.category_label || "Music Album")} • ${album.is_compilation ? "Collection Playlist" : "Album Playlist"}</div>
+          <h3 class="album-detail-title">${esc(album.title)}</h3>
+          <div class="muted">${esc(subtitleParts.join(" • "))}</div>
+          <div class="card-actions" style="margin-top:6px;">
+            <button type="button" id="btnDetailPlayAlbum" class="btn btn-primary btn-sm">▶ Play Album</button>
+            <button type="button" id="btnDetailShuffleAlbum" class="btn btn-ghost btn-sm">🔀 Shuffle</button>
+            <button type="button" id="btnDetailOpenModal" class="btn btn-ghost btn-sm">🎵 Full Player</button>
+            <button type="button" id="btnDetailAddToPl" class="btn btn-ghost btn-sm">➕ Playlist</button>
+            <button type="button" id="btnDetailCloseAlbum" class="btn btn-ghost btn-sm">✕ Close</button>
+          </div>
+        </div>
+      </div>
+      <div class="album-playlist-list">
+        ${renderPlaylistRowsHtml(album.tracks || [], album.title, album.art_rel_path || "", album.art_cache_file || "")}
+      </div>`;
+
+    $("#btnDetailPlayAlbum")?.addEventListener("click", () => startPlaylistQueue(album.tracks, 0, false));
+    $("#btnDetailShuffleAlbum")?.addEventListener("click", () => startPlaylistQueue(shuffleArray(album.tracks), 0, false));
+    $("#btnDetailOpenModal")?.addEventListener("click", () => startPlaylistQueue(album.tracks, 0, true));
+    $("#btnDetailAddToPl")?.addEventListener("click", () => openAddToPlaylistModal(album.tracks, album.title, state.activeRootId));
+    $("#btnDetailCloseAlbum")?.addEventListener("click", () => {
+      state.activeAlbumId = null;
+      renderAlbumDetail();
+      renderAlbumsContent();
+    });
+    bindTrackRowEvents(detail, album.tracks);
+  }
+
+  function renderAlbumsContent() {
+    if (state.mediaBrowseMode === "artists") {
+      renderArtistsGrid();
+    } else if (state.mediaBrowseMode === "songs") {
+      renderSongsList();
+    } else if (state.mediaBrowseMode === "playlists") {
+      renderPlaylistsGrid();
+    } else {
+      renderAlbumsGrid();
+    }
+  }
+
+  function renderPlaylistsGrid() {
+    const grid = $("#mediaGrid");
+    grid.classList.add("albums-grid");
+    const q = (state.mediaAlbumSearch || "").trim().toLowerCase();
+    const cards = [];
+    if (state.favoritesPlaylist) {
+      cards.push({ ...state.favoritesPlaylist, _isFav: true });
+    }
+    for (const p of state.playlists) {
+      if (!q || (p.name || "").toLowerCase().includes(q)) cards.push(p);
+    }
+
+    const headerHtml = `
+      <div class="playlists-header-actions">
+        <span class="muted" style="font-size:0.82rem;">Custom playlists &amp; favorites are saved locally and automatically shared via UPnP/DLNA.</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="btnImportM3U" class="btn btn-ghost btn-sm">📥 Import .m3u</button>
+          <button type="button" id="btnNewPlaylist" class="btn btn-primary btn-sm">+ New Playlist</button>
+        </div>
+      </div>`;
+
+    const cardsHtml = cards
+      .map((pl) => {
+        const fakeAlb = {
+          title: pl.name,
+          category_label: pl._isFav ? "FAVORITES" : "PLAYLIST",
+          is_compilation: true,
+          art_rel_path: pl.art_rel_path || "",
+          art_cache_file: pl.art_cache_file || "",
+          collage_arts: pl.collage_arts || [],
+        };
+        const coverRoot = pl.art_root_id || state.activeRootId;
+        return `
+          <div class="album-card ${pl.id === state.activePlaylistId ? "active-album" : ""}" data-pl-id="${esc(pl.id)}">
+            <div class="album-art-box">
+              ${albumCardArtMarkup(state.activeNodeId, coverRoot, fakeAlb)}
+              <span class="album-track-badge">${pl.track_count} ${pl.track_count === 1 ? "song" : "songs"}</span>
+              <span class="album-cat-pill">${pl._isFav ? "♥ Favorites" : "Playlist"}</span>
+              <button type="button" class="album-play-fab" data-play-pl="${esc(pl.id)}" title="Play ${esc(pl.name)}">▶</button>
+            </div>
+            <div class="album-meta">
+              <div class="album-title" title="${esc(pl.name)}">${pl._isFav ? "♥ " : ""}${esc(pl.name)}</div>
+              <div class="album-sub">${pl.track_count} ${pl.track_count === 1 ? "song" : "songs"} • ${formatBytes(pl.total_size)}</div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    grid.innerHTML = headerHtml + (cardsHtml || `<div class="empty-state" style="grid-column:1/-1;">No playlists yet — click <strong>+ New Playlist</strong> or <strong>➕</strong> on any song/album.</div>`);
+
+    $("#btnNewPlaylist")?.addEventListener("click", () => promptCreatePlaylist());
+    $("#btnImportM3U")?.addEventListener("click", () => openImportM3UModal());
+    grid.querySelectorAll("[data-pl-id]").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-play-pl]")) return;
+        state.activePlaylistId = card.dataset.plId;
+        renderAlbumDetail();
+        renderPlaylistsGrid();
+        $("#mediaAlbumDetail")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
+    grid.querySelectorAll("[data-play-pl]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pid = btn.dataset.playPl;
+        const pl = pid === "favorites" ? state.favoritesPlaylist : state.playlists.find((p) => p.id === pid);
+        if (pl && pl.tracks.length) startPlaylistQueue(pl.tracks, 0, false);
+        else toast("Playlist is empty", "info");
+      });
+    });
+  }
+
+  function renderArtistsGrid() {
+    const grid = $("#mediaGrid");
+    grid.classList.add("albums-grid");
+    const q = (state.mediaAlbumSearch || "").trim().toLowerCase();
+    const list = state.mediaArtists.filter((a) => !q || a.name.toLowerCase().includes(q));
+    if (!list.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No matching artists found.</div>`;
+      return;
+    }
+    grid.innerHTML = list
+      .map((a) => `
+        <div class="artist-card ${a.name === state.activeArtistName ? "active-album" : ""}" data-artist="${esc(a.name)}">
+          <div class="artist-avatar">
+            ${albumArtMarkup(state.activeNodeId, state.activeRootId, a.art_rel_path || "", a.name, "ARTIST", a.art_cache_file || "")}
+          </div>
+          <div class="album-title" style="max-width:100%;" title="${esc(a.name)}">${esc(a.name)}</div>
+          <div class="album-sub">${a.album_count ? `${a.album_count} ${a.album_count === 1 ? "album" : "albums"} • ` : ""}${a.track_count} songs</div>
+        </div>`)
+      .join("");
+
+    grid.querySelectorAll(".artist-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        state.activeArtistName = card.dataset.artist;
+        state.activeArtistAlbumKey = null;
+        renderAlbumDetail();
+        renderArtistsGrid();
+        $("#mediaAlbumDetail")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
+  }
+
+  function renderSongsList() {
+    const grid = $("#mediaGrid");
+    grid.classList.add("albums-grid");
+    const songs = getFilteredSongs();
+    if (!songs.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No matching songs found.</div>`;
+      return;
+    }
+    const capped = songs.slice(0, 350);
+    grid.innerHTML = `
+      <div class="songs-table-wrap">
+        <div class="muted" style="padding:4px 10px 8px;font-size:0.8rem;">
+          Showing ${capped.length}${songs.length > capped.length ? ` of ${songs.length}` : ""} songs — click any song to play
+        </div>
+        ${renderPlaylistRowsHtml(capped, "Music")}
+      </div>`;
+    bindTrackRowEvents(grid, capped);
+  }
+
+  function renderAlbumsGrid() {
+    const grid = $("#mediaGrid");
+    const albums = getFilteredAlbums();
+    grid.classList.add("albums-grid");
+    if (!albums.length) {
+      grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">No music albums found in this share/folder. Pick your pinned <strong>Music</strong> share above.</div>`;
+      return;
+    }
+
+    grid.innerHTML = albums
+      .map((alb) => {
+        const sub = [alb.artist || alb.category_label, alb.year].filter(Boolean).join(" • ");
+        return `
+        <div class="album-card ${alb.id === state.activeAlbumId ? "active-album" : ""}" data-album-id="${esc(alb.id)}">
+          <div class="album-art-box">
+            ${albumCardArtMarkup(state.activeNodeId, state.activeRootId, alb)}
+            <span class="album-track-badge">${alb.track_count} ${alb.track_count === 1 ? "song" : "songs"}</span>
+            <span class="album-cat-pill">${esc(alb.category_label || "Album")}</span>
+            <button type="button" class="album-play-fab" data-play-album="${esc(alb.id)}" title="Play ${esc(alb.title)}">▶</button>
+          </div>
+          <div class="album-meta">
+            <div class="album-title" title="${esc(alb.title)}">${esc(alb.title)}</div>
+            <div class="album-sub" title="${esc(sub)}">${esc(sub || formatBytes(alb.total_size))}</div>
+          </div>
+        </div>`;
+      })
+      .join("");
+
+    grid.querySelectorAll(".album-play-fab").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const alb = state.mediaAlbums.find((a) => a.id === btn.dataset.playAlbum);
+        if (!alb) return;
+        state.activeAlbumId = alb.id;
+        renderAlbumDetail();
+        renderAlbumsGrid();
+        startPlaylistQueue(alb.tracks, 0, true);
+      });
+    });
+
+    grid.querySelectorAll(".album-card").forEach((card) => {
+      card.addEventListener("click", () => {
+        const alb = state.mediaAlbums.find((a) => a.id === card.dataset.albumId);
+        if (!alb) return;
+        state.activeAlbumId = alb.id;
+        renderAlbumDetail();
+        renderAlbumsGrid();
+        $("#mediaAlbumDetail")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+    });
   }
 
   function renderMediaGrid() {
@@ -1914,7 +5191,9 @@
       .map((m, idx) => {
         const poster = m.category === "image"
           ? `<img loading="lazy" src="${esc(directStreamUrl(state.activeRootId, m.rel_path, false))}" alt="${esc(m.name)}" />`
-          : iconForCategory(m.category, false, 38);
+          : m.category === "audio"
+            ? albumArtMarkup(state.activeNodeId, state.activeRootId, m.rel_path, trackAlbumLabel(m) || m.name, "AUDIO")
+            : iconForCategory(m.category, false, 38);
         return `
           <div class="media-card" data-midx="${idx}">
             <div class="media-poster">
@@ -1944,9 +5223,12 @@
     grid.innerHTML = state.drives
       .filter((d) => d.kind !== "cloud")
       .map((d) => {
-        const kindBadge = d.kind === "android"
-          ? "badge-android"
-          : d.kind === "pinned" ? "badge-pin" : d.kind === "removable" ? "badge-usb" : d.kind === "network" ? "badge-net" : "";
+        const isUnmounted = Boolean(d.unmounted || d.mounted === false);
+        const kindBadge = isUnmounted
+          ? "badge-offline"
+          : d.kind === "android"
+            ? "badge-android"
+            : d.kind === "pinned" ? "badge-pin" : d.kind === "removable" ? "badge-usb" : d.kind === "network" ? "badge-net" : "";
         const fillCls = d.percent > 90 ? "crit" : d.percent > 75 ? "warn" : "";
         const unpinBtn = d.pinned
           ? `<button class="btn btn-danger btn-sm" data-unpin="${esc(d.id)}">Unpin</button>`
@@ -1956,6 +5238,19 @@
           : "";
         const unmountBtn = d.kind === "network"
           ? `<button class="btn btn-warn btn-sm" data-unmount="${esc(d.path)}">Disconnect</button>`
+          : "";
+        const removableBtns = d.kind === "removable"
+          ? (isUnmounted
+            ? `<button class="btn btn-primary btn-sm" data-rem-mount="${esc(d.id)}">🔌 Mount</button>
+               <button class="btn btn-ghost btn-sm" data-rem-mount-letter="${esc(d.id)}">Mount As…</button>`
+            : `<button class="btn btn-warn btn-sm" data-rem-unmount="${esc(d.id)}">⏏ Unmount</button>
+               <button class="btn btn-danger btn-sm" data-rem-eject="${esc(d.id)}">Safe Eject</button>`)
+          : "";
+        const browseBtn = isUnmounted
+          ? ""
+          : `<button class="btn btn-primary btn-sm" data-browse-drive="${esc(d.id)}">Browse</button>`;
+        const albumsBtn = !isUnmounted && d.pinned
+          ? `<button class="btn btn-ghost btn-sm" data-albums-drive="${esc(d.id)}">🎵 Albums</button>`
           : "";
         const capBlock = d.android
           ? `<div class="muted">Mounted over Wi-Fi/USB for direct File Manager browsing &amp; PC↔Phone copy.</div>`
@@ -1970,12 +5265,14 @@
           <div class="panel-card">
             <div class="panel-header-row">
               <strong>${esc(d.name)}</strong>
-              <span class="badge ${kindBadge}">${esc(d.fstype)}</span>
+              <span class="badge ${kindBadge}">${esc(isUnmounted ? "Unmounted" : d.fstype)}</span>
             </div>
             <div class="muted">${esc(d.path)}</div>
             ${capBlock}
             <div class="card-actions">
-              <button class="btn btn-primary btn-sm" data-browse-drive="${esc(d.id)}">Browse</button>
+              ${browseBtn}
+              ${albumsBtn}
+              ${removableBtns}
               ${unpinBtn}
               ${unpairBtn}
               ${unmountBtn}
@@ -1988,6 +5285,41 @@
       btn.addEventListener("click", async () => {
         switchView("files");
         await loadDirectory(btn.dataset.browseDrive, "");
+      });
+    });
+    grid.querySelectorAll("[data-albums-drive]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.activeRootId = btn.dataset.albumsDrive;
+        state.currentRelPath = "";
+        state.mediaFilter = "albums";
+        state.mediaAlbumsAutoSelected = true;
+        $$(".media-filter").forEach((b) => b.classList.toggle("active", b.dataset.type === "albums"));
+        renderSidebarDrives();
+        switchView("media");
+      });
+    });
+    grid.querySelectorAll("[data-rem-mount]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drv = state.drives.find((x) => x.id === btn.dataset.remMount);
+        if (drv) mountRemovableDriveAction(drv, "");
+      });
+    });
+    grid.querySelectorAll("[data-rem-mount-letter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drv = state.drives.find((x) => x.id === btn.dataset.remMountLetter);
+        if (drv) openMountRemovableWithLetterDialog(drv);
+      });
+    });
+    grid.querySelectorAll("[data-rem-unmount]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drv = state.drives.find((x) => x.id === btn.dataset.remUnmount);
+        if (drv) unmountRemovableDriveAction(drv, false);
+      });
+    });
+    grid.querySelectorAll("[data-rem-eject]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const drv = state.drives.find((x) => x.id === btn.dataset.remEject);
+        if (drv) unmountRemovableDriveAction(drv, true);
       });
     });
     grid.querySelectorAll("[data-unpin]").forEach((btn) => {
@@ -2743,7 +6075,15 @@
   }
 
   // ==================== Navigation & Event Wiring ====================
+  function setMobileSidebar(open) {
+    const sb = $("#sidebar");
+    const bd = $("#sidebarBackdrop");
+    if (sb) sb.classList.toggle("open", !!open);
+    if (bd) bd.classList.toggle("open", !!open);
+  }
+
   function switchView(viewName) {
+    setMobileSidebar(false);
     state.view = viewName;
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
     $$(".nav-pill, .mnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
@@ -2759,7 +6099,12 @@
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
 
-    $("#btnMobileMenu").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
+    $("#btnMobileMenu").addEventListener("click", () => {
+      const isOpen = $("#sidebar")?.classList.contains("open");
+      setMobileSidebar(!isOpen);
+    });
+    $("#btnCloseSidebar")?.addEventListener("click", () => setMobileSidebar(false));
+    $("#sidebarBackdrop")?.addEventListener("click", () => setMobileSidebar(false));
     $("#btnThemeToggle").addEventListener("click", () => {
       const curr = document.documentElement.getAttribute("data-theme") || "light";
       applyTheme(curr === "light" ? "dark" : "light");
@@ -2776,7 +6121,10 @@
     });
     $("#btnSettings").addEventListener("click", openSettingsModal);
     $("#btnRefreshDevices").addEventListener("click", loadDevices);
-    $("#btnSidebarPairAndroid").addEventListener("click", openAndroidPairingModal);
+    $("#btnSidebarPairAndroid").addEventListener("click", () => {
+      setMobileSidebar(false);
+      openAndroidPairingModal();
+    });
     $("#btnOpenAndroidPair").addEventListener("click", openAndroidPairingModal);
     $("#btnSidebarAddCloud").addEventListener("click", () => switchView("cloud"));
     $("#btnRefreshCloud").addEventListener("click", loadCloudView);
@@ -2952,22 +6300,92 @@
 
     // View mode & sorting
     const syncViewBtns = () => {
-      $("#btnViewGrid").classList.toggle("active", state.viewMode === "grid");
-      $("#btnViewList").classList.toggle("active", state.viewMode === "list");
+      $("#btnViewGrid")?.classList.toggle("active", state.viewMode === "grid");
+      $("#btnViewThumbs")?.classList.toggle("active", state.viewMode === "thumbs");
+      $("#btnViewList")?.classList.toggle("active", state.viewMode === "list");
+    };
+    const setViewMode = (mode) => {
+      state.viewMode = mode;
+      localStorage.setItem("hl_viewMode", mode);
+      syncViewBtns();
+      renderFileList();
+      if (state.twinPane) renderRightPaneFiles();
     };
     syncViewBtns();
-    $("#btnViewGrid").addEventListener("click", () => {
-      state.viewMode = "grid";
-      localStorage.setItem("hl_viewMode", "grid");
-      syncViewBtns();
-      renderFileList();
+    $("#btnViewGrid")?.addEventListener("click", () => setViewMode("grid"));
+    $("#btnViewThumbs")?.addEventListener("click", () => setViewMode("thumbs"));
+    $("#btnViewList")?.addEventListener("click", () => setViewMode("list"));
+
+    // Tree View & Twin Pane Toggles
+    $("#btnToggleTree")?.addEventListener("click", () => setTreeVisible(!state.showTree));
+    $("#btnRefreshTree")?.addEventListener("click", () => syncTreeForActiveDrive(true));
+    $("#btnToggleTwin")?.addEventListener("click", () => setTwinPane(!state.twinPane));
+    $("#paneLeft")?.addEventListener("mousedown", () => setActivePane("left"));
+    $("#paneRight")?.addEventListener("mousedown", () => setActivePane("right"));
+    $("#rightDriveSelect")?.addEventListener("change", (e) => {
+      setActivePane("right");
+      loadRightPane(e.target.value, "");
     });
-    $("#btnViewList").addEventListener("click", () => {
-      state.viewMode = "list";
-      localStorage.setItem("hl_viewMode", "list");
-      syncViewBtns();
-      renderFileList();
+    $("#btnRightUp")?.addEventListener("click", () => {
+      setActivePane("right");
+      if (!state.rightPane.relPath) return;
+      const parts = state.rightPane.relPath.split("/").filter(Boolean);
+      parts.pop();
+      loadRightPane(state.rightPane.rootId, parts.join("/"));
     });
+    $("#btnRightRefresh")?.addEventListener("click", () => {
+      setActivePane("right");
+      loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+    });
+    $("#btnCopyToRight")?.addEventListener("click", () => transferBetweenPanes("left", "right", "copy"));
+    $("#btnMoveToRight")?.addEventListener("click", () => transferBetweenPanes("left", "right", "move"));
+    $("#btnCopyToLeft")?.addEventListener("click", () => transferBetweenPanes("right", "left", "copy"));
+    $("#btnMoveToLeft")?.addEventListener("click", () => transferBetweenPanes("right", "left", "move"));
+
+    // Cross-pane drag-and-drop & right-click on Right Twin Pane
+    const rCanvas = $("#rightFileCanvas");
+    if (rCanvas) {
+      rCanvas.addEventListener("dragover", (e) => {
+        if (!e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
+        e.preventDefault();
+        rCanvas.classList.add("drag-over-pane");
+      });
+      rCanvas.addEventListener("dragleave", () => rCanvas.classList.remove("drag-over-pane"));
+      rCanvas.addEventListener("drop", async (e) => {
+        if (!e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
+        e.preventDefault();
+        rCanvas.classList.remove("drag-over-pane");
+        const srcPane = e.dataTransfer.getData("application/x-homelan-src-pane");
+        if (srcPane !== "left") return;
+        let paths = [];
+        try { paths = JSON.parse(e.dataTransfer.getData("application/x-homelan-rel") || "[]"); } catch { return; }
+        await transferBetweenPanes("left", "right", e.ctrlKey ? "copy" : "move", paths);
+      });
+      rCanvas.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        setActivePane("right");
+        const targetEl = e.target.closest("[data-rrel]");
+        if (targetEl) {
+          const btn = targetEl.querySelector("[data-rmore]");
+          if (btn) btn.click();
+          return;
+        }
+        renderContextMenu(e.clientX, e.clientY, [
+          { header: "Right Pane" },
+          { icon: "↻", label: "Refresh Right Pane", action: () => loadRightPane(state.rightPane.rootId, state.rightPane.relPath) },
+          { icon: "←", label: "Copy Selected to Left Pane", action: () => transferBetweenPanes("right", "left", "copy") },
+          { icon: "←", label: "Move Selected to Left Pane", action: () => transferBetweenPanes("right", "left", "move") },
+          { sep: true },
+          { icon: "◫", label: "Close Twin Pane", action: () => setTwinPane(false) },
+        ]);
+      });
+    }
+
+    // Apply persisted Tree / Twin preferences cleanly on wide screens
+    if (state.showTree && window.innerWidth > 640) setTreeVisible(true);
+    else if (state.showTree) state.showTree = false;
+    if (state.twinPane && window.innerWidth > 720) setTwinPane(true);
+    else if (state.twinPane) state.twinPane = false;
     $("#sortSelect").addEventListener("change", (e) => {
       state.sortBy = e.target.value;
       renderFileList();
@@ -3022,49 +6440,83 @@
     const dz = $("#fileDropZone");
     let dragDepth = 0;
     dz.addEventListener("dragenter", (e) => {
+      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
       e.preventDefault();
       dragDepth++;
       $("#dropOverlay").classList.remove("hidden");
     });
-    dz.addEventListener("dragover", (e) => e.preventDefault());
-    dz.addEventListener("dragleave", () => {
+    dz.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) {
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+    });
+    dz.addEventListener("dragleave", (e) => {
+      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) $("#dropOverlay").classList.add("hidden");
     });
-    dz.addEventListener("drop", (e) => {
+    dz.addEventListener("drop", async (e) => {
+      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) {
+        const srcPane = e.dataTransfer.getData("application/x-homelan-src-pane");
+        if (srcPane === "right") {
+          e.preventDefault();
+          let paths = [];
+          try { paths = JSON.parse(e.dataTransfer.getData("application/x-homelan-rel") || "[]"); } catch { return; }
+          await transferBetweenPanes("right", "left", e.ctrlKey ? "copy" : "move", paths);
+        }
+        return;
+      }
       e.preventDefault();
       dragDepth = 0;
       $("#dropOverlay").classList.add("hidden");
       if (e.dataTransfer?.files?.length) uploadFileList(e.dataTransfer.files);
     });
 
+    // Native-style File Manager Right-Click Context Menu (replaces browser context menu in file canvas)
+    dz.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const targetEl = e.target.closest(".file-card[data-rel], tbody tr[data-rel]");
+      const item = targetEl ? state.items.find((x) => x.rel_path === targetEl.dataset.rel) : null;
+      openFileContextMenu(e.clientX, e.clientY, item || null);
+    });
+    dz.addEventListener("scroll", closeContextMenu, { passive: true });
+
+    // Left Sidebar Right-Click Context Menu (Drives, Cloud Drives, LAN Machines & Disk Tools)
+    const sb = $("#sidebar");
+    if (sb) {
+      sb.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        const driveEl = e.target.closest(".drive-item[data-root-id]");
+        if (driveEl) {
+          const drive = state.drives.find((d) => d.id === driveEl.dataset.rootId);
+          if (drive) {
+            openDriveContextMenu(e.clientX, e.clientY, drive);
+            return;
+          }
+        }
+        const nodeEl = e.target.closest(".node-item[data-node-id]");
+        if (nodeEl) {
+          const dev = state.devices.find((d) => d.id === nodeEl.dataset.nodeId);
+          if (dev) {
+            openNodeContextMenu(e.clientX, e.clientY, dev);
+            return;
+          }
+        }
+        openSidebarBgContextMenu(e.clientX, e.clientY);
+      });
+      sb.addEventListener("scroll", closeContextMenu, { passive: true });
+    }
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#contextMenu")) closeContextMenu();
+    });
+    window.addEventListener("resize", closeContextMenu);
+
     // New folder & Folder Terminal
     $("#btnOpenTerminal").addEventListener("click", openFolderTerminalDialog);
-    $("#btnNewFolder").addEventListener("click", () => {
-      openDialog("Create New Folder", `
-        <form id="formMkdir" class="form-stack">
-          <label>Folder Name
-            <input id="mkdirInput" type="text" placeholder="New Folder" required />
-          </label>
-          <button type="submit" class="btn btn-primary">Create</button>
-        </form>`);
-      $("#mkdirInput").focus();
-      $("#formMkdir").addEventListener("submit", async (e) => {
-        e.preventDefault();
-        try {
-          await apiFetch("/files/mkdir", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ root_id: state.activeRootId, rel_path: state.currentRelPath, name: $("#mkdirInput").value }),
-          });
-          closeModal("dialogModal");
-          toast("Folder created", "success");
-          await loadDirectory(state.activeRootId, state.currentRelPath);
-        } catch (err) {
-          toast(err.message, "error");
-        }
-      });
-    });
+    $("#btnNewFolder").addEventListener("click", openNewFolderDialog);
 
     // Selection controls
     $("#btnSelectAll").addEventListener("click", () => {
@@ -3078,50 +6530,14 @@
       updateSelectionBar();
       renderFileList();
     });
-    $("#btnSelCopy").addEventListener("click", () => {
-      state.clipboard = { nodeId: state.activeNodeId, rootId: state.activeRootId, items: Array.from(state.selected), mode: "copy" };
-      updateSelectionBar();
-      toast(`Copied ${state.clipboard.items.length} item(s) to clipboard`, "info");
-    });
-    $("#btnSelCut").addEventListener("click", () => {
-      state.clipboard = { nodeId: state.activeNodeId, rootId: state.activeRootId, items: Array.from(state.selected), mode: "move" };
-      updateSelectionBar();
-      toast(`Ready to move ${state.clipboard.items.length} item(s)`, "info");
-    });
-    $("#btnPaste").addEventListener("click", pasteClipboard);
+    $("#btnSelCopy").addEventListener("click", () => copyItemsToClip(state.selected, "copy"));
+    $("#btnSelCut").addEventListener("click", () => copyItemsToClip(state.selected, "move"));
+    $("#btnPaste").addEventListener("click", () => pasteClipboard());
     $("#btnSelCompress").addEventListener("click", openCompressDialog);
     $("#btnSelDelete").addEventListener("click", () => {
       promptDeleteItems(Array.from(state.selected));
     });
-    $("#btnSelDownload").addEventListener("click", async () => {
-      const items = Array.from(state.selected);
-      if (!items.length) return;
-      if (items.length === 1) {
-        const it = state.items.find((x) => x.rel_path === items[0]);
-        if (it && !it.is_dir) {
-          window.location.href = directStreamUrl(state.activeRootId, it.rel_path, true);
-          return;
-        }
-      }
-      toast("Bundling selected items into ZIP…", "info");
-      try {
-        const res = await fetch(`${apiBase()}/files/batch-download`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ root_id: state.activeRootId, rel_paths: items }),
-        });
-        if (!res.ok) throw new Error("Batch download failed");
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "homelan-download.zip";
-        a.click();
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        toast(err.message, "error");
-      }
-    });
+    $("#btnSelDownload").addEventListener("click", () => downloadItems(state.selected));
 
     // Media filter buttons
     $$(".media-filter").forEach((btn) => {
@@ -3131,7 +6547,7 @@
         loadMediaHub();
       });
     });
-    $("#btnScanMedia").addEventListener("click", loadMediaHub);
+    $("#btnScanMedia").addEventListener("click", () => loadMediaHub(true));
 
     // Pin & Mount forms
     $("#formPinShare").addEventListener("submit", async (e) => {
@@ -3287,6 +6703,11 @@
     $("#btnPreviewRunPy").addEventListener("click", () => {
       if (state.runPyTarget) openRunPythonDialog(state.runPyTarget);
     });
+    $("#btnPreviewOpenWith")?.addEventListener("click", () => {
+      if (state.previewCurrentItem?.item) {
+        openWithAppDialog(state.previewCurrentItem.item, state.previewCurrentItem.rootId);
+      }
+    });
     $("#btnPreviewExpand").addEventListener("click", () => {
       const m = $("#previewModal");
       const full = m.classList.toggle("is-fullscreen");
@@ -3317,6 +6738,12 @@
         gAudio.addEventListener(ev, syncAudioUI);
       });
       gAudio.addEventListener("ended", () => {
+        if (state.sleepEndOfTrack) {
+          clearSleepTimer();
+          toast("Sleep timer: paused at end of track", "info");
+          syncAudioUI();
+          return;
+        }
         if (state.audioLoop === "one") {
           gAudio.currentTime = 0;
           gAudio.play().catch(() => {});
@@ -3351,16 +6778,87 @@
     });
 
     document.addEventListener("keydown", (e) => {
+      const inInput = Boolean(e.target.closest("input, textarea, select"));
+      const modalOpen = !$("#previewModal").classList.contains("hidden") || !$("#dialogModal").classList.contains("hidden");
+
       if (e.key === "Escape") {
+        const hadCtx = !$("#contextMenu")?.classList.contains("hidden");
+        closeContextMenu();
         closeCrumbDropdown();
-        closeModal("previewModal");
-        closeModal("dialogModal");
-      } else if (e.altKey && state.view === "files" && !e.target.closest("input, textarea, select")) {
-        if (e.key === "ArrowLeft") { e.preventDefault(); navigateHistory(-1); }
-        else if (e.key === "ArrowRight") { e.preventDefault(); navigateHistory(1); }
-        else if (e.key === "ArrowUp") { e.preventDefault(); navigateUp(); }
-      } else if (!$("#previewModal").classList.contains("hidden")) {
-        if (state.audioModalOpen && !e.target.closest("input, textarea, select")) {
+        setMobileSidebar(false);
+        if (modalOpen) {
+          closeModal("previewModal");
+          closeModal("dialogModal");
+        } else if (!hadCtx && state.selected.size) {
+          state.selected.clear();
+          updateSelectionBar();
+          syncSelectionClasses();
+        }
+        return;
+      }
+
+      if (state.view === "files" && !inInput && !modalOpen) {
+        const mod = e.ctrlKey || e.metaKey;
+        if (e.altKey) {
+          if (e.key === "ArrowLeft") { e.preventDefault(); navigateHistory(-1); return; }
+          if (e.key === "ArrowRight") { e.preventDefault(); navigateHistory(1); return; }
+          if (e.key === "ArrowUp") { e.preventDefault(); navigateUp(); return; }
+        }
+        if (mod && e.key.toLowerCase() === "a") {
+          e.preventDefault();
+          state.items.forEach((it) => state.selected.add(it.rel_path));
+          updateSelectionBar();
+          syncSelectionClasses();
+          return;
+        }
+        if (mod && e.key.toLowerCase() === "c" && state.selected.size) {
+          e.preventDefault();
+          copyItemsToClip(state.selected, "copy");
+          return;
+        }
+        if (mod && e.key.toLowerCase() === "x" && state.selected.size) {
+          e.preventDefault();
+          copyItemsToClip(state.selected, "move");
+          return;
+        }
+        if (mod && e.key.toLowerCase() === "v" && state.clipboard?.items?.length) {
+          e.preventDefault();
+          pasteClipboard();
+          return;
+        }
+        if (mod && e.shiftKey && e.key.toLowerCase() === "n") {
+          e.preventDefault();
+          openNewFolderDialog();
+          return;
+        }
+        if (e.key === "F2" && state.selected.size === 1) {
+          e.preventDefault();
+          const rel = Array.from(state.selected)[0];
+          const it = state.items.find((x) => x.rel_path === rel);
+          if (it) promptRename(it.rel_path, it.name);
+          return;
+        }
+        if (e.key === "Delete" && state.selected.size) {
+          e.preventDefault();
+          const sel = Array.from(state.selected);
+          const single = sel.length === 1 ? state.items.find((x) => x.rel_path === sel[0])?.name || "" : "";
+          promptDeleteItems(sel, single);
+          return;
+        }
+        if (e.key === "Backspace" && state.currentRelPath) {
+          e.preventDefault();
+          navigateUp();
+          return;
+        }
+        if (e.key === "F5") {
+          e.preventDefault();
+          loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          return;
+        }
+      }
+
+      if (!$("#previewModal").classList.contains("hidden")) {
+        if (state.audioModalOpen && !inInput) {
           if (e.key === " ") { e.preventDefault(); audioTogglePlay(); return; }
           if (e.key === "ArrowLeft") { e.preventDefault(); audioPrevTrack(); return; }
           if (e.key === "ArrowRight") { e.preventDefault(); audioNextTrack(); return; }

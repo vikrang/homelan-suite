@@ -55,8 +55,10 @@ from .drives import (
     get_system_stats,
     list_storage_roots,
     mount_network_share,
+    mount_removable_drive,
     safe_resolve,
     unmount_network_share,
+    unmount_removable_drive,
 )
 from .files import (
     build_range_stream_response,
@@ -69,12 +71,23 @@ from .files import (
     save_uploaded_files,
     search_files,
 )
-from .media import scan_media_items
+from .media import fetch_missing_album_covers, get_media_art, scan_media_items, scan_music_albums
 from .network_scan import list_smb_shares_for_host, scan_home_network
 from .peer_transfer import execute_peer_transfer
+from .playlists import (
+    add_tracks_to_playlist,
+    create_playlist,
+    delete_playlist,
+    export_playlist_m3u,
+    import_m3u_playlist,
+    list_playlists_payload,
+    remove_track_from_playlist,
+    toggle_favorite,
+    update_playlist,
+)
 from .power import normalize_mac, scan_arp_neighbors, schedule_local_power_action, send_wol
 from .readers import get_comic_info, get_comic_page_response, read_epub_book, read_office_document
-from .runner import open_terminal_at_folder, run_script, run_shell_command
+from .runner import list_installed_apps, open_file_with_app, open_terminal_at_folder, run_script, run_shell_command
 from .setup_hub import (
     create_suite_bundle_zip,
     find_built_android_apk,
@@ -90,6 +103,7 @@ from .system_tools import (
     printer_queue_action,
     run_scandisk,
 )
+from .upnp_dlna import upnp_server
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 
@@ -97,7 +111,9 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     discovery_service.start()
+    upnp_server.start()
     yield
+    upnp_server.stop()
     discovery_service.stop()
 
 
@@ -146,6 +162,24 @@ class MountShareRequest(BaseModel):
 
 class UnmountShareRequest(BaseModel):
     target: str
+
+
+class RemovableMountRequest(BaseModel):
+    target: str
+    drive_letter: str = ""
+
+
+class RemovableUnmountRequest(BaseModel):
+    target: str
+    eject: bool = False
+
+
+class OpenWithRequest(BaseModel):
+    root_id: str
+    rel_path: str
+    app_id: str = "default"
+    custom_path: str = ""
+    pin: str
 
 
 class DeviceRegisterRequest(BaseModel):
@@ -234,7 +268,35 @@ class PeerTransferRequest(BaseModel):
     dst_node_id: str
     dst_root_id: str
     dst_rel_path: str = ""
-    mode: str = "copy"  # copy | move
+    mode: str = "copy"
+
+
+class PlaylistCreateRequest(BaseModel):
+    name: str
+    tracks: list[dict[str, Any]] = []
+    default_root: str = ""
+
+
+class PlaylistUpdateRequest(BaseModel):
+    name: str | None = None
+    tracks: list[dict[str, Any]] | None = None
+    default_root: str = ""
+
+
+class PlaylistAddTracksRequest(BaseModel):
+    tracks: list[dict[str, Any]]
+    default_root: str = ""
+
+
+class FavoriteToggleRequest(BaseModel):
+    track: dict[str, Any]
+    default_root: str = ""
+
+
+class PlaylistImportM3URequest(BaseModel):
+    name: str
+    content: str
+    default_root: str = ""  # copy | move
 
 
 class AndroidFtpPairRequest(BaseModel):
@@ -550,6 +612,22 @@ def api_unmount_share(payload: UnmountShareRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/drives/removable/mount")
+def api_mount_removable(payload: RemovableMountRequest) -> dict[str, Any]:
+    try:
+        return mount_removable_drive(payload.target, drive_letter=payload.drive_letter)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/drives/removable/unmount")
+def api_unmount_removable(payload: RemovableUnmountRequest) -> dict[str, Any]:
+    try:
+        return unmount_removable_drive(payload.target, eject=payload.eject)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 # -------------------- Android Pairing & Offline QR --------------------
 
 @app.get("/api/android/status")
@@ -757,6 +835,23 @@ def api_exec_command(payload: ExecCommandRequest) -> dict[str, Any]:
     if not state_manager.verify_pin(payload.pin):
         raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
     return run_shell_command(payload.root_id, payload.rel_path, payload.command, timeout=payload.timeout)
+
+
+@app.get("/api/files/open-with/apps")
+def api_open_with_apps(rel_path: str = Query("")) -> dict[str, Any]:
+    return {"apps": list_installed_apps(rel_path)}
+
+
+@app.post("/api/files/open-with")
+def api_open_with(payload: OpenWithRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return open_file_with_app(
+        root_id=payload.root_id,
+        rel_path=payload.rel_path,
+        app_id=payload.app_id,
+        custom_path=payload.custom_path,
+    )
 
 
 # -------------------- Comic, E-Book & Office Inline Readers --------------------
@@ -1201,6 +1296,255 @@ def api_media_scan(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
+@app.get("/api/media/albums")
+def api_media_albums(
+    root_id: str = Query(...),
+    rel_path: str = Query(""),
+    limit: int = Query(500),
+    rescan: bool = Query(False),
+) -> dict[str, Any]:
+    try:
+        return scan_music_albums(root_id, rel_path=rel_path, limit_albums=min(limit, 1000), rescan=rescan)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/media/fetch-covers")
+def api_media_fetch_covers(
+    root_id: str = Query(...),
+    rel_path: str = Query(""),
+    force: bool = Query(False),
+    include_compilation_tracks: bool = Query(True),
+) -> dict[str, Any]:
+    try:
+        res = fetch_missing_album_covers(
+            root_id,
+            rel_path=rel_path,
+            force=force,
+            include_compilation_tracks=include_compilation_tracks,
+        )
+        upnp_server.bump_update_id()
+        return res
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.get("/api/media/art")
+def api_media_art(
+    root_id: str = Query(""),
+    rel_path: str = Query(""),
+    cache_file: str = Query(""),
+) -> Response:
+    try:
+        art = get_media_art(root_id, rel_path=rel_path, cache_file=cache_file)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not art:
+        raise HTTPException(status_code=404, detail="No cover art found")
+    data, mime = art
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+# -------------------- Built-in UPnP / DLNA Music Server --------------------
+
+# -------------------- Saved Playlists & Favorites --------------------
+
+@app.get("/api/playlists")
+def api_playlists_list() -> dict[str, Any]:
+    return list_playlists_payload()
+
+
+@app.post("/api/playlists")
+def api_playlists_create(payload: PlaylistCreateRequest) -> dict[str, Any]:
+    try:
+        pl = create_playlist(payload.name, tracks=payload.tracks, default_root=payload.default_root)
+        upnp_server.bump_update_id()
+        return {"playlist": pl}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/playlists/{playlist_id}")
+def api_playlists_update(playlist_id: str, payload: PlaylistUpdateRequest) -> dict[str, Any]:
+    try:
+        pl = update_playlist(playlist_id, name=payload.name, tracks=payload.tracks, default_root=payload.default_root)
+        upnp_server.bump_update_id()
+        return {"playlist": pl}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/playlists/{playlist_id}")
+def api_playlists_delete(playlist_id: str) -> dict[str, Any]:
+    if not delete_playlist(playlist_id):
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    upnp_server.bump_update_id()
+    return {"deleted": True}
+
+
+@app.post("/api/playlists/{playlist_id}/tracks")
+def api_playlists_add_tracks(playlist_id: str, payload: PlaylistAddTracksRequest) -> dict[str, Any]:
+    try:
+        pl = add_tracks_to_playlist(playlist_id, payload.tracks, default_root=payload.default_root)
+        upnp_server.bump_update_id()
+        return {"playlist": pl}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/playlists/{playlist_id}/tracks/{index}")
+def api_playlists_remove_track(playlist_id: str, index: int) -> dict[str, Any]:
+    try:
+        pl = remove_track_from_playlist(playlist_id, index)
+        upnp_server.bump_update_id()
+        return {"playlist": pl}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/playlists/favorites/toggle")
+def api_playlists_toggle_favorite(payload: FavoriteToggleRequest) -> dict[str, Any]:
+    try:
+        res = toggle_favorite(payload.track, default_root=payload.default_root)
+        upnp_server.bump_update_id()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/playlists/{playlist_id}/m3u")
+def api_playlists_export_m3u(playlist_id: str, request: Request) -> Response:
+    base_url = upnp_server.get_base_url(host_header=request.headers.get("host", ""))
+    try:
+        fname, m3u_body = export_playlist_m3u(playlist_id, base_url=base_url)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=m3u_body.encode("utf-8"),
+        media_type="audio/x-mpegurl; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/playlists/import-m3u")
+def api_playlists_import_m3u(payload: PlaylistImportM3URequest) -> dict[str, Any]:
+    try:
+        pl = import_m3u_playlist(payload.name, payload.content, default_root_id=payload.default_root)
+        upnp_server.bump_update_id()
+        return {"playlist": pl}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/upnp/status")
+def api_upnp_status() -> dict[str, Any]:
+    return upnp_server.status()
+
+
+@app.get("/upnp/device.xml")
+def upnp_device_xml(request: Request) -> Response:
+    xml = upnp_server.build_device_xml(host_header=request.headers.get("host", ""))
+    return Response(content=xml, media_type="text/xml; charset=utf-8")
+
+
+@app.get("/upnp/cds_scpd.xml")
+def upnp_cds_scpd_xml() -> Response:
+    return Response(content=upnp_server.build_cds_scpd_xml(), media_type="text/xml; charset=utf-8")
+
+
+@app.get("/upnp/cms_scpd.xml")
+def upnp_cms_scpd_xml() -> Response:
+    return Response(content=upnp_server.build_cms_scpd_xml(), media_type="text/xml; charset=utf-8")
+
+
+@app.post("/upnp/cds_control")
+async def upnp_cds_control(request: Request) -> Response:
+    body = await request.body()
+    soap_action = request.headers.get("soapaction", "")
+    xml = upnp_server.handle_cds_soap(soap_action, body, host_header=request.headers.get("host", ""))
+    return Response(content=xml, media_type="text/xml; charset=utf-8", headers={"EXT": ""})
+
+
+@app.post("/upnp/cms_control")
+async def upnp_cms_control(request: Request) -> Response:
+    body = await request.body()
+    soap_action = request.headers.get("soapaction", "")
+    xml = upnp_server.handle_cms_soap(soap_action, body)
+    return Response(content=xml, media_type="text/xml; charset=utf-8", headers={"EXT": ""})
+
+
+@app.api_route("/upnp/cds_event", methods=["SUBSCRIBE", "UNSUBSCRIBE", "GET"])
+@app.api_route("/upnp/cms_event", methods=["SUBSCRIBE", "UNSUBSCRIBE", "GET"])
+def upnp_event_sub(request: Request) -> Response:
+    return Response(
+        content=b"",
+        status_code=200,
+        headers={
+            "SID": f"uuid:homelan-sub-{os.getpid()}",
+            "TIMEOUT": "Second-1800",
+        },
+    )
+
+
+@app.api_route("/upnp/media/{root_id}/{rel_path:path}", methods=["GET", "HEAD"])
+def upnp_stream_media(root_id: str, rel_path: str, request: Request):
+    try:
+        _, target = safe_resolve(root_id, rel_path)
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    resp = build_range_stream_response(target, request, download=False)
+    resp.headers["transferMode.dlna.org"] = "Streaming"
+    resp.headers["contentFeatures.dlna.org"] = "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+    if request.method == "HEAD":
+        return Response(content=b"", status_code=200, headers=dict(resp.headers))
+    return resp
+
+
+@app.api_route("/upnp/art/cache/{cache_file}", methods=["GET", "HEAD"])
+def upnp_art_cache(cache_file: str, request: Request) -> Response:
+    art = get_media_art("", rel_path="", cache_file=cache_file)
+    if not art:
+        raise HTTPException(status_code=404, detail="Cover art not found")
+    data, mime = art
+    headers = {
+        "Content-Length": str(len(data)),
+        "Cache-Control": "public, max-age=86400",
+        "transferMode.dlna.org": "Interactive",
+        "contentFeatures.dlna.org": "DLNA.ORG_PN=JPEG_TN;DLNA.ORG_FLAGS=00f00000000000000000000000000000",
+    }
+    if request.method == "HEAD":
+        return Response(content=b"", media_type=mime, headers=headers)
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+@app.api_route("/upnp/art/file/{root_id}/{rel_path:path}", methods=["GET", "HEAD"])
+def upnp_art_file(root_id: str, rel_path: str, request: Request) -> Response:
+    try:
+        art = get_media_art(root_id, rel_path=rel_path, cache_file="")
+    except (KeyError, PermissionError) as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not art:
+        raise HTTPException(status_code=404, detail="Cover art not found")
+    data, mime = art
+    headers = {
+        "Content-Length": str(len(data)),
+        "Cache-Control": "public, max-age=86400",
+        "transferMode.dlna.org": "Interactive",
+        "contentFeatures.dlna.org": "DLNA.ORG_PN=JPEG_TN;DLNA.ORG_FLAGS=00f00000000000000000000000000000",
+    }
+    if request.method == "HEAD":
+        return Response(content=b"", media_type=mime, headers=headers)
+    return Response(content=data, media_type=mime, headers=headers)
+
+
 # -------------------- Seamless Peer Proxy --------------------
 
 @app.api_route("/api/peer/{node_id}/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE"])
@@ -1223,7 +1567,11 @@ async def api_peer_proxy(node_id: str, subpath: str, request: Request):
         if hdr in request.headers:
             forward_headers[hdr] = request.headers[hdr]
 
-    is_stream = subpath.startswith("files/stream") or subpath.startswith("files/batch-download")
+    is_stream = (
+        subpath.startswith("files/stream")
+        or subpath.startswith("files/batch-download")
+        or subpath.startswith("media/art")
+    )
 
     if is_stream:
         client = httpx.AsyncClient(timeout=None)
