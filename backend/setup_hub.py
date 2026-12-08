@@ -66,6 +66,16 @@ def create_suite_bundle_zip() -> Path:
                 rel = fp.relative_to(BASE_DIR)
                 arcname = str(Path("homelan-suite") / rel).replace("\\", "/")
                 zf.write(fp, arcname=arcname)
+
+        # Stamp exact build/commit version inside the generated bundle
+        git_info = get_git_status()
+        ver_lines = [
+            f"commit={git_info.get('commit') or 'local'}",
+            f"branch={git_info.get('branch') or 'main'}",
+            f"commit_ts={git_info.get('commit_ts') or 0}",
+            f"subject={git_info.get('commit_subject') or ''}",
+        ]
+        zf.writestr("homelan-suite/VERSION.txt", "\n".join(ver_lines) + "\n")
     return zip_path
 
 
@@ -396,14 +406,45 @@ def run_git_pull(install_deps: bool = False, peer_url: str = "") -> dict[str, An
     }
 
 
+def ensure_git_hooks_installed() -> bool:
+    """Configure Git `core.hooksPath = scripts/githooks` so every commit/pull/merge refreshes install files."""
+    if not (BASE_DIR / ".git").exists() or not (BASE_DIR / "scripts" / "githooks").is_dir() or not shutil.which("git"):
+        return False
+    try:
+        cur = _run_git(["config", "--get", "core.hooksPath"], timeout=5)
+        if cur.returncode == 0 and cur.stdout.strip() == "scripts/githooks":
+            return True
+        res = _run_git(["config", "core.hooksPath", "scripts/githooks"], timeout=5)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 def _refresh_installed_assets(requirements_changed: bool = False, force_deps: bool = False) -> list[str]:
     """
-    Keep local installed artifacts in sync after any update:
+    Keep all local install files and installed artifacts in sync after any update:
+    - Ensure Git hooks (scripts/githooks) are active on this repo
+    - Rebuild dist/homelan-suite-latest.zip stamped with the latest commit
     - Sync Python packages if requirements.txt changed (or requested)
     - Regenerate installed user Auto-Start launcher/service file if already installed
-    (Downloadable installers & homelan-suite.zip are built live from BASE_DIR so they are always latest.)
     """
     notes: list[str] = []
+    ensure_git_hooks_installed()
+
+    # Rebuild ready-to-deploy installer ZIP at dist/homelan-suite-latest.zip
+    try:
+        dist_dir = BASE_DIR / "dist"
+        dist_dir.mkdir(parents=True, exist_ok=True)
+        bundle_dst = dist_dir / "homelan-suite-latest.zip"
+        tmp_zip = create_suite_bundle_zip()
+        try:
+            tmp_zip.replace(bundle_dst)
+        except Exception:
+            shutil.move(str(tmp_zip), str(bundle_dst))
+        notes.append("Updated dist/homelan-suite-latest.zip.")
+    except Exception:
+        pass
+
     req_file = BASE_DIR / "requirements.txt"
     if (force_deps or requirements_changed) and req_file.is_file():
         try:

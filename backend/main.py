@@ -1488,6 +1488,9 @@ def api_download_script(script_name: str):
     allowed = {
         "windows-setup": (BASE_DIR / "scripts" / "setup-windows.ps1", "setup-windows.ps1"),
         "linux-setup": (BASE_DIR / "scripts" / "setup-linux.sh", "setup-linux.sh"),
+        "windows-autostart-bat": (BASE_DIR / "scripts" / "install-autostart-windows.bat", "install-autostart-windows.bat"),
+        "windows-autostart-ps1": (BASE_DIR / "scripts" / "install-autostart-windows.ps1", "install-autostart-windows.ps1"),
+        "linux-autostart": (BASE_DIR / "scripts" / "install-autostart-linux.sh", "install-autostart-linux.sh"),
         "windows-start": (BASE_DIR / "start-windows.bat", "start-windows.bat"),
         "linux-start": (BASE_DIR / "start-linux.sh", "start-linux.sh"),
         "router-guide": (BASE_DIR / "docs" / "ROUTER-AND-NETWORK-GUIDE.md", "ROUTER-AND-NETWORK-GUIDE.md"),

@@ -5,8 +5,9 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Local per-machine state (PIN, IPs, paired devices, mounted paths)
+# Local per-machine state & auto-built installer bundles
 data/
+dist/
 *.log
 
 # Android Gradle & local SDK paths

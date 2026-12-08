@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+# Auto-refresh HomeLAN Suite install files after every git pull / merge
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+PY=""
+if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+  PY="$REPO_ROOT/.venv/Scripts/python.exe"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+  PY="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+elif command -v python >/dev/null 2>&1; then
+  PY="python"
+fi
+
+if [ -n "$PY" ] && [ -f "$REPO_ROOT/scripts/refresh-install-files.py" ]; then
+  "$PY" "$REPO_ROOT/scripts/refresh-install-files.py" || true
+fi
