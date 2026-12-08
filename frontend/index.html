@@ -261,10 +261,108 @@
         <section id="view-media" class="view">
           <div class="section-header">
             <div>
-              <h2>Media Hub &amp; Music Playlist</h2>
-              <p class="muted">Browse music albums with cover art, play full playlists, or stream videos &amp; photos over LAN.</p>
+              <h2>Media Hub, Music Playlists &amp; DLNA Media Server</h2>
+              <p class="muted">Browse albums, artists &amp; saved playlists with HD cover art, or stream over UPnP/DLNA &amp; M3U8 to VLC, Smart TVs, Android &amp; iPad.</p>
             </div>
             <div class="action-group">
+              <button id="btnOpenConsolidator" class="btn btn-ghost">📦 Consolidate to D:\music &amp; D:\movies</button>
+              <button id="btnRescanMediaServer" class="btn btn-primary">↻ Rescan Libraries</button>
+              <a id="btnOpenJellyfin" class="btn btn-accent hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
+            </div>
+          </div>
+
+          <!-- DLNA / VLC Media Server Control Panel -->
+          <div class="panel-card dlna-panel" id="dlnaServerPanel">
+            <div class="dlna-top-row">
+              <div class="dlna-title-wrap">
+                <div class="dlna-heading-line">
+                  <h3>📡 Built-in UPnP / DLNA Media Server</h3>
+                  <span id="dlnaStatusBadge" class="badge">Loading…</span>
+                </div>
+                <div id="dlnaStatsLine" class="muted">Checking media server libraries…</div>
+              </div>
+              <div class="action-group">
+                <label class="toggle-chip" title="Enable UPnP/DLNA auto-discovery (UDP 1900) for VLC &amp; Smart TVs">
+                  <input id="dlnaEnabledToggle" type="checkbox" checked />
+                  <span>DLNA Auto-Discovery</span>
+                </label>
+                <label class="toggle-chip" title="Automatically include folders pinned in Drives &amp; Mounter">
+                  <input id="dlnaIncludePinnedToggle" type="checkbox" checked />
+                  <span>Include Pinned Folders</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="dlna-two-col">
+              <!-- Add & Manage Media Folders -->
+              <div class="dlna-subbox">
+                <div class="dlna-subhead">
+                  <strong>Media Server Folders</strong>
+                  <span class="muted" style="font-size:0.78rem;">e.g., <code>D:\music</code>, <code>D:\movies</code></span>
+                </div>
+                <form id="formAddMediaLib" class="dlna-add-form">
+                  <input id="mediaLibName" type="text" placeholder="Library Name (e.g., Music)" required />
+                  <input id="mediaLibPath" type="text" placeholder="Folder Path (e.g., D:\music)" required />
+                  <select id="mediaLibType" aria-label="Media Type">
+                    <option value="all">All Media</option>
+                    <option value="audio">Music / Audio</option>
+                    <option value="video">Videos</option>
+                    <option value="image">Photos</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary btn-sm">+ Add Folder</button>
+                </form>
+                <div id="dlnaLibrariesList" class="dlna-lib-list"></div>
+              </div>
+
+              <!-- Connect in VLC / External Players -->
+              <div class="dlna-subbox">
+                <div class="dlna-subhead">
+                  <strong>Connect from VLC / Kodi / Smart TVs</strong>
+                  <span id="dlnaSsdpInfo" class="muted" style="font-size:0.76rem;"></span>
+                </div>
+                <ol class="dlna-steps">
+                  <li><strong>Auto-Discover (UPnP/DLNA):</strong> In VLC open <em>View → Playlist → Local Network → Universal Plug'n'Play</em> and pick <strong id="dlnaFriendlyLabel">HomeLAN Media</strong>.</li>
+                  <li><strong>Direct VLC Network Stream (works even if router blocks UDP multicast):</strong> In VLC open <em>Media → Open Network Stream</em> and paste the XSPF (with album art) or M3U8 URL below:</li>
+                </ol>
+                <div class="dlna-url-rows">
+                  <div class="dlna-url-row">
+                    <span class="dlna-url-label">VLC XSPF (Art)</span>
+                    <input id="dlnaXspfUrl" type="text" readonly />
+                    <button type="button" class="btn btn-ghost btn-sm" data-copy-input="dlnaXspfUrl">Copy</button>
+                    <a id="btnDownloadXspf" class="btn btn-primary btn-sm" href="/api/media/playlist.xspf?download=true">⬇ .xspf</a>
+                  </div>
+                  <div class="dlna-url-row">
+                    <span class="dlna-url-label">M3U8 Playlist</span>
+                    <input id="dlnaM3uUrl" type="text" readonly />
+                    <button type="button" class="btn btn-ghost btn-sm" data-copy-input="dlnaM3uUrl">Copy</button>
+                    <a id="btnDownloadM3u" class="btn btn-ghost btn-sm" href="/api/media/playlist.m3u8?download=true">⬇ .m3u8</a>
+                  </div>
+                </div>
+                <div id="dlnaFirewallHint" class="dlna-tip muted"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Categorized Library Browser Toolbar -->
+          <div class="media-browser-bar">
+            <div class="seg-group" id="mediaModeTabs">
+              <button class="seg-btn media-mode active" data-mode="player">🎵 Music Player &amp; Playlists</button>
+              <button class="seg-btn media-mode" data-mode="folders">📁 DLNA Folders</button>
+              <button class="seg-btn media-mode" data-mode="albums">💿 DLNA Albums</button>
+              <button class="seg-btn media-mode" data-mode="artists">🎤 DLNA Artists</button>
+              <button class="seg-btn media-mode" data-mode="genres">🏷 Genres</button>
+              <button class="seg-btn media-mode" data-mode="all">🎶 All DLNA</button>
+              <button class="seg-btn media-mode" data-mode="consolidate">📦 Consolidate Drives</button>
+              <button class="seg-btn media-mode" data-mode="drive">💾 Drive Quick-Scan</button>
+            </div>
+
+            <div class="action-group hidden" id="mediaLibraryControls">
+              <input id="mediaSearchInput" type="search" class="media-search-input" placeholder="Filter songs, artists, albums…" />
+              <a id="btnCurrentContainerXspf" class="btn btn-ghost btn-sm" href="/api/media/playlist.xspf?download=true" title="Download VLC XSPF playlist with album art for current view">▶ Open Folder in VLC (.xspf)</a>
+              <button type="button" id="btnCopyContainerM3u" class="btn btn-ghost btn-sm" title="Copy M3U8 stream URL for current folder/album">📋 Copy VLC URL</button>
+            </div>
+
+            <div class="action-group hidden" id="mediaDriveScanControls">
               <div class="seg-group">
                 <button class="seg-btn media-filter active" data-type="albums">🎵 Albums</button>
                 <button class="seg-btn media-filter" data-type="all">All</button>
@@ -272,12 +370,129 @@
                 <button class="seg-btn media-filter" data-type="audio">Audio</button>
                 <button class="seg-btn media-filter" data-type="image">Photos</button>
               </div>
-              <button id="btnScanMedia" class="btn btn-primary">↻ Rescan</button>
-              <a id="btnOpenJellyfin" class="btn btn-accent hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
+              <button id="btnScanMedia" class="btn btn-primary btn-sm">↻ Rescan</button>
             </div>
           </div>
+
           <div id="mediaAlbumsToolbar" class="albums-toolbar hidden"></div>
           <div id="mediaAlbumDetail" class="album-detail hidden"></div>
+
+          <!-- Cross-Drive Media Consolidator Panel (Filter & Move -> D:\music & D:\movies) -->
+          <div id="mediaConsolidatorPanel" class="panel-card consolidator-panel hidden">
+            <div class="dlna-top-row">
+              <div>
+                <h3>📦 Filter &amp; Move Media Across All Drives → Media Server</h3>
+                <p class="muted">Safely scan all local drives (skipping Windows/Program/AppData folders and existing target folders), review every matched audio &amp; video file, then move or copy them into <code>D:\music</code> and <code>D:\movies</code>.</p>
+              </div>
+            </div>
+
+            <form id="formConsolidateScan" class="consolidator-form">
+              <div class="consolidator-grid">
+                <label>Destination Music Folder (Audio)
+                  <input id="consMusicDest" type="text" placeholder="D:\music" required />
+                </label>
+                <label>Destination Movies Folder (Videos — auto-created if missing)
+                  <input id="consMoviesDest" type="text" placeholder="D:\movies" required />
+                </label>
+                <label>Folder Organization
+                  <select id="consOrganizeMode">
+                    <option value="preserve_parent" selected>Preserve Album / Parent Folder (Recommended)</option>
+                    <option value="tags">Sort Music by Artist / Album Tags</option>
+                    <option value="flat">Flat (Directly into music / movies)</option>
+                  </select>
+                </label>
+                <label>Filter Filename / Path (optional)
+                  <input id="consNameFilter" type="text" placeholder="e.g., 1080p, flac, Downloads" />
+                </label>
+                <label>Min Audio Size (KB — filters out tiny app sounds)
+                  <input id="consMinAudioKb" type="number" min="0" value="200" />
+                </label>
+                <label>Min Video Size (MB — filters out tiny clips)
+                  <input id="consMinVideoMb" type="number" min="0" value="10" />
+                </label>
+              </div>
+
+              <div class="consolidator-drives-row">
+                <div class="consolidator-checks">
+                  <strong style="font-size:0.82rem;">Include Types:</strong>
+                  <label class="toggle-chip"><input id="consIncAudio" type="checkbox" checked /> <span>🎵 Music / Audio → music</span></label>
+                  <label class="toggle-chip"><input id="consIncVideo" type="checkbox" checked /> <span>🎬 Videos / Movies → movies</span></label>
+                </div>
+                <div class="consolidator-checks" id="consDrivesChecks">
+                  <strong style="font-size:0.82rem;">Source Drives:</strong>
+                  <span class="muted">Loading drives…</span>
+                </div>
+              </div>
+
+              <div class="action-group">
+                <button type="submit" id="btnRunConsScan" class="btn btn-primary">🔍 Scan &amp; Preview Matching Files</button>
+                <span id="consDestSpaceNote" class="muted" style="font-size:0.8rem;"></span>
+              </div>
+            </form>
+
+            <div id="consPreviewSection" class="hidden">
+              <div class="cons-summary-bar">
+                <div id="consSummaryText"></div>
+                <div class="action-group">
+                  <button type="button" id="btnConsSelectAll" class="btn btn-ghost btn-sm">Select All</button>
+                  <button type="button" id="btnConsSelectAudio" class="btn btn-ghost btn-sm">Music Only</button>
+                  <button type="button" id="btnConsSelectVideo" class="btn btn-ghost btn-sm">Movies Only</button>
+                  <button type="button" id="btnConsSelectNone" class="btn btn-ghost btn-sm">Clear Selection</button>
+                </div>
+              </div>
+
+              <div class="cons-table-wrap">
+                <table class="file-list-table cons-table">
+                  <thead>
+                    <tr>
+                      <th style="width:32px;"><input id="consHeaderCheck" type="checkbox" checked /></th>
+                      <th style="width:74px;">Type</th>
+                      <th>File &amp; Source Path</th>
+                      <th>Destination Path</th>
+                      <th style="width:92px;">Size</th>
+                      <th style="width:105px;">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="consTableBody"></tbody>
+                </table>
+              </div>
+
+              <div class="cons-exec-bar">
+                <div class="consolidator-checks">
+                  <label class="toggle-chip">
+                    <span>Action:</span>
+                    <select id="consExecMode">
+                      <option value="move" selected>Move (Copy → Verify → Delete Source)</option>
+                      <option value="copy">Copy (Keep Originals)</option>
+                    </select>
+                  </label>
+                  <label class="toggle-chip">
+                    <span>If Exists:</span>
+                    <select id="consConflictPolicy">
+                      <option value="skip_same" selected>Skip Exact Duplicate / Rename Others</option>
+                      <option value="rename">Always Auto-Rename</option>
+                      <option value="overwrite">Overwrite</option>
+                    </select>
+                  </label>
+                  <label class="toggle-chip" title="Move matching .srt subtitles with movies and copy folder cover.jpg with albums">
+                    <input id="consIncludeCompanions" type="checkbox" checked />
+                    <span>Bring Subtitles &amp; Cover Art</span>
+                  </label>
+                  <label class="toggle-chip" title="Register D:\music and D:\movies in HomeLAN DLNA Media Server right after transfer">
+                    <input id="consRegisterDlna" type="checkbox" checked />
+                    <span>Add to DLNA Media Server</span>
+                  </label>
+                </div>
+                <div class="action-group">
+                  <input id="consPinInput" type="password" inputmode="numeric" class="cons-pin-input" placeholder="Security PIN (1234)" />
+                  <button type="button" id="btnExecuteConsolidate" class="btn btn-primary">🚚 Move Selected Files Now</button>
+                </div>
+              </div>
+              <div id="consResultBanner" class="info-box hidden" style="margin-top:10px;"></div>
+            </div>
+          </div>
+
+          <div id="mediaBreadcrumbs" class="media-breadcrumbs"></div>
           <div id="mediaGrid" class="media-grid"></div>
         </section>
 
@@ -494,6 +709,24 @@
               <button id="btnSetupPairAndroid" class="btn btn-ghost">Pair Android Phone</button>
               <button id="btnSetupGoScan" class="btn btn-ghost">Scan Home Network (SMB)</button>
             </div>
+          </div>
+
+          <div class="panel-card">
+            <div class="panel-header-row">
+              <h3>🔄 Update from GitHub (<code>git pull</code>) &amp; Restart (Selected Machine)</h3>
+              <span id="setupGitBadge" class="badge">Checking…</span>
+            </div>
+            <p class="muted" id="setupGitInfo" style="margin:0;">Pull the latest HomeLAN Suite code from GitHub and restart the server on This PC or any selected LAN peer (e.g., Desktop 2).</p>
+            <div class="action-group" style="margin-top:8px; flex-wrap:wrap;">
+              <button id="btnSetupPullRestart" class="btn btn-primary">⬇ Pull &amp; Restart</button>
+              <button id="btnSetupPullOnly" class="btn btn-ghost">⬇ git pull Only</button>
+              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart Server</button>
+              <label class="toggle-chip" title="Also run pip install -r requirements.txt during update">
+                <input id="setupUpdateInstallDeps" type="checkbox" />
+                <span>Re-check pip packages</span>
+              </label>
+            </div>
+            <pre id="setupUpdateOut" class="terminal-output hidden" style="margin-top:10px; max-height:180px;"></pre>
           </div>
 
           <div class="two-col-grid">

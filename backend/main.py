@@ -51,6 +51,7 @@ from .cloud import (
 )
 from .config import BASE_DIR, state_manager
 from .discovery import discovery_service
+from .dlna import CONNECTION_MANAGER_SCPD_XML, CONTENT_DIRECTORY_SCPD_XML, dlna_service
 from .drives import (
     get_system_stats,
     list_storage_roots,
@@ -72,6 +73,11 @@ from .files import (
     search_files,
 )
 from .media import fetch_missing_album_covers, get_media_art, scan_media_items, scan_music_albums
+from .media_consolidator import (
+    execute_media_consolidation,
+    get_consolidator_defaults,
+    scan_media_for_consolidation,
+)
 from .network_scan import list_smb_shares_for_host, scan_home_network
 from .peer_transfer import execute_peer_transfer
 from .playlists import (
@@ -92,8 +98,11 @@ from .setup_hub import (
     create_suite_bundle_zip,
     find_built_android_apk,
     get_autostart_status,
+    get_git_status,
     install_autostart,
     remove_autostart,
+    run_git_pull,
+    schedule_server_restart,
 )
 from .system_tools import (
     get_disk_health,
@@ -112,7 +121,9 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 async def lifespan(_: FastAPI):
     discovery_service.start()
     upnp_server.start()
+    dlna_service.start()
     yield
+    dlna_service.stop()
     upnp_server.stop()
     discovery_service.stop()
 
@@ -379,6 +390,13 @@ class AutoStartRequest(BaseModel):
     pin: str
 
 
+class UpdateRestartRequest(BaseModel):
+    pin: str
+    pull: bool = True
+    restart: bool = True
+    install_deps: bool = False
+
+
 class PrinterActionRequest(BaseModel):
     printer_name: str
     action: str  # pause | resume | clear | set-default
@@ -398,6 +416,42 @@ class PrintStorageFileRequest(BaseModel):
 class ScanDiskRequest(BaseModel):
     target: str
     mode: str = "scan"  # scan | online
+    pin: str
+
+
+class MediaServerSettingsRequest(BaseModel):
+    enabled: bool | None = None
+    friendly_name: str | None = None
+    include_pinned_shares: bool | None = None
+
+
+class MediaLibraryAddRequest(BaseModel):
+    name: str
+    path: str
+    media_type: str = "all"  # all | audio | video | image
+
+
+class MediaConsolidateScanRequest(BaseModel):
+    source_root_ids: list[str] = []
+    music_dest: str = ""
+    movies_dest: str = ""
+    include_audio: bool = True
+    include_video: bool = True
+    min_audio_kb: int = 200
+    min_video_mb: int = 10
+    extensions: list[str] = []
+    name_filter: str = ""
+    organize_mode: str = "preserve_parent"  # preserve_parent | tags | flat
+
+
+class MediaConsolidateExecuteRequest(BaseModel):
+    items: list[dict[str, Any]]
+    music_dest: str
+    movies_dest: str
+    mode: str = "move"  # move | copy
+    conflict_policy: str = "skip_same"  # skip_same | rename | overwrite
+    include_companions: bool = True
+    register_dlna_libraries: bool = True
     pin: str
 
 
@@ -576,6 +630,7 @@ def api_drives() -> dict[str, Any]:
 def api_pin_share(payload: PinShareRequest) -> dict[str, Any]:
     try:
         item = state_manager.add_pinned_share(payload.name, payload.path)
+        dlna_service.refresh_if_including_pinned()
         return {"share": item}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -586,6 +641,7 @@ def api_unpin_share(share_id: str) -> dict[str, Any]:
     ok = state_manager.remove_pinned_share(share_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Pinned share not found")
+    dlna_service.refresh_if_including_pinned()
     return {"deleted": True}
 
 
@@ -889,6 +945,7 @@ def api_setup_status() -> dict[str, Any]:
     apk = find_built_android_apk()
     return {
         "autostart": get_autostart_status(),
+        "git": get_git_status(),
         "node": node,
         "lan_url": lan_url,
         "bundle_url": "/api/setup/download-suite",
@@ -916,6 +973,21 @@ def api_setup_autostart(payload: AutoStartRequest) -> dict[str, Any]:
     if payload.action == "remove":
         return remove_autostart()
     return install_autostart()
+
+
+@app.post("/api/setup/update-restart")
+def api_setup_update_restart(payload: UpdateRestartRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    result: dict[str, Any] = {"pull": None, "restart": None}
+    if payload.pull:
+        try:
+            result["pull"] = run_git_pull(install_deps=payload.install_deps)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.restart:
+        result["restart"] = schedule_server_restart(delay_sec=0.8)
+    return result
 
 
 @app.get("/api/setup/download-suite")
@@ -1019,7 +1091,7 @@ def api_files_search(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/files/stream")
+@app.api_route("/api/files/stream", methods=["GET", "HEAD"])
 def api_files_stream(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -1035,7 +1107,7 @@ def api_files_stream(
         _, target = safe_resolve(root_id, rel_path)
     except (KeyError, PermissionError) as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return build_range_stream_response(target, request, download=download)
+    return build_range_stream_response(target, request, download=download, dlna_headers=True)
 
 
 @app.get("/api/files/text")
@@ -1280,7 +1352,12 @@ def api_archive_compress(payload: CompressArchiveRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-# -------------------- Media Scanner --------------------
+# -------------------- Media Scanner & Built-In UPnP/DLNA Media Server --------------------
+
+def _dlna_request_base(request: Request) -> str:
+    host = request.headers.get("host", "").strip()
+    return dlna_service.get_base_url(host)
+
 
 @app.get("/api/media/scan")
 def api_media_scan(
@@ -1348,8 +1425,6 @@ def api_media_art(
         headers={"Cache-Control": "public, max-age=86400"},
     )
 
-
-# -------------------- Built-in UPnP / DLNA Music Server --------------------
 
 # -------------------- Saved Playlists & Favorites --------------------
 
@@ -1441,6 +1516,8 @@ def api_playlists_import_m3u(payload: PlaylistImportM3URequest) -> dict[str, Any
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
+# -------------------- Built-in UPnP / DLNA Music Server --------------------
 
 @app.get("/api/upnp/status")
 def api_upnp_status() -> dict[str, Any]:
@@ -1542,6 +1619,260 @@ def upnp_art_file(root_id: str, rel_path: str, request: Request) -> Response:
     }
     if request.method == "HEAD":
         return Response(content=b"", media_type=mime, headers=headers)
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+# -------------------- DLNA Media Server & Cross-Drive Media Consolidator --------------------
+
+@app.get("/api/media/server/status")
+def api_media_server_status(request: Request) -> dict[str, Any]:
+    return dlna_service.get_status(request.headers.get("host", ""))
+
+
+@app.put("/api/media/server/settings")
+def api_media_server_settings(payload: MediaServerSettingsRequest) -> dict[str, Any]:
+    return dlna_service.apply_settings(payload.model_dump())
+
+
+@app.post("/api/media/server/libraries")
+def api_media_server_add_library(payload: MediaLibraryAddRequest) -> dict[str, Any]:
+    try:
+        lib = state_manager.add_media_library(payload.name, payload.path, payload.media_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    stats = dlna_service.index.rebuild(clear_caches=False)
+    return {"library": lib, "stats": stats}
+
+
+@app.delete("/api/media/server/libraries/{lib_id}")
+def api_media_server_remove_library(lib_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_media_library(lib_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Media library not found")
+    stats = dlna_service.index.rebuild(clear_caches=False)
+    return {"deleted": True, "stats": stats}
+
+
+@app.post("/api/media/server/rescan")
+def api_media_server_rescan() -> dict[str, Any]:
+    stats = dlna_service.index.rebuild(clear_caches=True)
+    return {"status": "rescanned", "stats": stats}
+
+
+@app.get("/api/media/library/browse")
+def api_media_library_browse(
+    request: Request,
+    container_id: str = Query("0"),
+    q: str = Query(""),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(250, ge=1, le=1000),
+) -> dict[str, Any]:
+    return dlna_service.browse_json(
+        container_id=container_id,
+        query=q,
+        offset=offset,
+        limit=limit,
+        base_url=_dlna_request_base(request),
+    )
+
+
+@app.api_route("/api/media/playlist.m3u", methods=["GET", "HEAD"])
+@app.api_route("/api/media/playlist.m3u8", methods=["GET", "HEAD"])
+def api_media_playlist_m3u(
+    request: Request,
+    container_id: str = Query("0"),
+    media_type: str = Query(""),
+    download: bool = Query(False),
+):
+    content = dlna_service.build_m3u_playlist(
+        container_id=container_id,
+        base_url=_dlna_request_base(request),
+        media_filter=media_type,
+    ).encode("utf-8")
+    disp = "attachment" if download else "inline"
+    headers = {
+        "Content-Length": str(len(content)),
+        "Content-Disposition": f'{disp}; filename="homelan-media.m3u8"',
+    }
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type="audio/x-mpegurl; charset=utf-8", headers=headers)
+    return Response(content=content, media_type="audio/x-mpegurl; charset=utf-8", headers=headers)
+
+
+@app.api_route("/api/media/playlist.xspf", methods=["GET", "HEAD"])
+def api_media_playlist_xspf(
+    request: Request,
+    container_id: str = Query("0"),
+    media_type: str = Query(""),
+    download: bool = Query(False),
+):
+    content = dlna_service.build_xspf_playlist(
+        container_id=container_id,
+        base_url=_dlna_request_base(request),
+        media_filter=media_type,
+    ).encode("utf-8")
+    disp = "attachment" if download else "inline"
+    headers = {
+        "Content-Length": str(len(content)),
+        "Content-Disposition": f'{disp}; filename="homelan-media.xspf"',
+    }
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type="application/xspf+xml; charset=utf-8", headers=headers)
+    return Response(content=content, media_type="application/xspf+xml; charset=utf-8", headers=headers)
+
+
+# -------------------- Cross-Drive Media Consolidator (Music & Movies) --------------------
+
+@app.get("/api/media/consolidate/defaults")
+def api_media_consolidate_defaults() -> dict[str, Any]:
+    return get_consolidator_defaults()
+
+
+@app.post("/api/media/consolidate/scan")
+def api_media_consolidate_scan(payload: MediaConsolidateScanRequest) -> dict[str, Any]:
+    return scan_media_for_consolidation(
+        source_root_ids=payload.source_root_ids or None,
+        music_dest=payload.music_dest,
+        movies_dest=payload.movies_dest,
+        include_audio=payload.include_audio,
+        include_video=payload.include_video,
+        min_audio_kb=payload.min_audio_kb,
+        min_video_mb=payload.min_video_mb,
+        extensions=payload.extensions or None,
+        name_filter=payload.name_filter,
+        organize_mode=payload.organize_mode,
+    )
+
+
+@app.post("/api/media/consolidate/execute")
+def api_media_consolidate_execute(payload: MediaConsolidateExecuteRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    try:
+        res = execute_media_consolidation(
+            items=payload.items,
+            music_dest=payload.music_dest,
+            movies_dest=payload.movies_dest,
+            mode=payload.mode,
+            conflict_policy=payload.conflict_policy,
+            include_companions=payload.include_companions,
+            register_dlna_libraries=payload.register_dlna_libraries,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.register_dlna_libraries or res.get("transferred_count", 0) > 0:
+        res["dlna_stats"] = dlna_service.index.rebuild(clear_caches=False)
+    return res
+
+
+# -------------------- UPnP / DLNA MediaServer:1 Endpoints (VLC / Libraries) --------------------
+
+@app.api_route("/dlna/device.xml", methods=["GET", "HEAD"])
+def dlna_device_xml(request: Request):
+    body = dlna_service.build_device_xml(_dlna_request_base(request)).encode("utf-8")
+    headers = {"Content-Length": str(len(body))}
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type='text/xml; charset="utf-8"', headers=headers)
+    return Response(content=body, media_type='text/xml; charset="utf-8"', headers=headers)
+
+
+@app.api_route("/dlna/ContentDirectory.xml", methods=["GET", "HEAD"])
+def dlna_content_directory_scpd(request: Request):
+    body = CONTENT_DIRECTORY_SCPD_XML.encode("utf-8")
+    headers = {"Content-Length": str(len(body))}
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type='text/xml; charset="utf-8"', headers=headers)
+    return Response(content=body, media_type='text/xml; charset="utf-8"', headers=headers)
+
+
+@app.api_route("/dlna/ConnectionManager.xml", methods=["GET", "HEAD"])
+def dlna_connection_manager_scpd(request: Request):
+    body = CONNECTION_MANAGER_SCPD_XML.encode("utf-8")
+    headers = {"Content-Length": str(len(body))}
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type='text/xml; charset="utf-8"', headers=headers)
+    return Response(content=body, media_type='text/xml; charset="utf-8"', headers=headers)
+
+
+@app.api_route("/dlna/icon.png", methods=["GET", "HEAD"])
+def dlna_server_icon(request: Request):
+    body = dlna_service.icon_png_bytes()
+    headers = {"Content-Length": str(len(body)), "Cache-Control": "public, max-age=86400"}
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type="image/png", headers=headers)
+    return Response(content=body, media_type="image/png", headers=headers)
+
+
+@app.post("/dlna/control/ContentDirectory")
+async def dlna_control_content_directory(request: Request):
+    raw = await request.body()
+    soap_action = request.headers.get("soapaction", "")
+    status, xml_text = dlna_service.handle_content_directory_soap(
+        soap_action, raw, _dlna_request_base(request)
+    )
+    body = xml_text.encode("utf-8")
+    return Response(
+        content=body,
+        status_code=status,
+        media_type='text/xml; charset="utf-8"',
+        headers={"EXT": "", "Server": "HomeLAN/1.0 UPnP/1.0 HomeLAN-DLNA/1.0"},
+    )
+
+
+@app.post("/dlna/control/ConnectionManager")
+async def dlna_control_connection_manager(request: Request):
+    raw = await request.body()
+    soap_action = request.headers.get("soapaction", "")
+    status, xml_text = dlna_service.handle_connection_manager_soap(soap_action, raw)
+    body = xml_text.encode("utf-8")
+    return Response(
+        content=body,
+        status_code=status,
+        media_type='text/xml; charset="utf-8"',
+        headers={"EXT": "", "Server": "HomeLAN/1.0 UPnP/1.0 HomeLAN-DLNA/1.0"},
+    )
+
+
+@app.api_route("/dlna/event/{service_name}", methods=["SUBSCRIBE", "UNSUBSCRIBE", "GET"])
+def dlna_event_subscription(service_name: str, request: Request):
+    import uuid as _uuid
+
+    sid = request.headers.get("sid") or f"uuid:{_uuid.uuid4()}"
+    return Response(
+        status_code=200,
+        headers={
+            "SID": sid,
+            "TIMEOUT": "Second-1800",
+            "Server": "HomeLAN/1.0 UPnP/1.0 HomeLAN-DLNA/1.0",
+        },
+    )
+
+
+@app.api_route("/dlna/stream/{item_id}", methods=["GET", "HEAD"])
+@app.api_route("/dlna/stream/{item_id}/{filename:path}", methods=["GET", "HEAD"])
+def dlna_stream_item(item_id: str, request: Request, filename: str = ""):
+    item = dlna_service.index.get_item(item_id)
+    if not item or not item.path.is_file():
+        raise HTTPException(status_code=404, detail="Media item not found")
+    return build_range_stream_response(item.path, request, download=False, dlna_headers=True)
+
+
+@app.api_route("/dlna/art/{art_id}", methods=["GET", "HEAD"])
+def dlna_album_art(art_id: str, request: Request):
+    res = dlna_service.index.get_art_bytes(art_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="Album art not found")
+    data, mime = res
+    pn = "PNG_TN" if "png" in mime.lower() else "JPEG_TN"
+    headers = {
+        "Content-Length": str(len(data)),
+        "Cache-Control": "public, max-age=3600",
+        "Accept-Ranges": "bytes",
+        "transferMode.dlna.org": "Interactive",
+        "contentFeatures.dlna.org": f"DLNA.ORG_PN={pn};DLNA.ORG_OP=01;DLNA.ORG_CI=1",
+    }
+    if request.method.upper() == "HEAD":
+        return Response(status_code=200, media_type=mime, headers=headers)
     return Response(content=data, media_type=mime, headers=headers)
 
 

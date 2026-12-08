@@ -65,13 +65,15 @@ else
 fi
 
 # 3. Firewall rules
-echo "[3/5] Opening firewall ports (TCP ${PORT} + UDP 8091)..."
+echo "[3/5] Opening firewall ports (TCP ${PORT} + UDP 8091, 1900 DLNA)..."
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow "${PORT}/tcp" comment "HomeLAN Suite Web UI"
   ufw allow 8091/udp comment "HomeLAN Suite Discovery"
+  ufw allow 1900/udp comment "HomeLAN Suite DLNA SSDP"
 elif command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld; then
   firewall-cmd --permanent --add-port="${PORT}/tcp"
   firewall-cmd --permanent --add-port=8091/udp
+  firewall-cmd --permanent --add-port=1900/udp
   firewall-cmd --reload
 else
   echo "  No active ufw/firewalld detected."

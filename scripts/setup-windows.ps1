@@ -33,11 +33,12 @@ if (-not $isAdmin) {
 
 # 1. Firewall Rules (All Profiles so Private/Public Windows Wi-Fi/Ethernet both work on home LAN)
 if ($isAdmin) {
-    Write-Host "`n[1/5] Opening Windows Firewall for HomeLAN (TCP $Port, 8090 + UDP 8091)..." -ForegroundColor Yellow
+    Write-Host "`n[1/5] Opening Windows Firewall for HomeLAN (TCP $Port, 8090 + UDP 8091, 1900 DLNA)..." -ForegroundColor Yellow
     Remove-NetFirewallRule -DisplayName "HomeLAN Suite*" -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName "HomeLAN Suite Web UI" -Direction Inbound -Protocol TCP -LocalPort $Port,8090 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null
     New-NetFirewallRule -DisplayName "HomeLAN Suite Peer Discovery" -Direction Inbound -Protocol UDP -LocalPort 8091 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null
-    Write-Host "  OK: Firewall rules configured for TCP $Port/8090 and UDP 8091." -ForegroundColor Green
+    New-NetFirewallRule -DisplayName "HomeLAN Suite DLNA SSDP" -Direction Inbound -Protocol UDP -LocalPort 1900 -Profile Any -Action Allow -ErrorAction SilentlyContinue | Out-Null
+    Write-Host "  OK: Firewall rules configured for TCP $Port/8090 and UDP 8091/1900." -ForegroundColor Green
 }
 
 # 2. Enable Wake-on-LAN on active Ethernet adapters + Disable Fast Startup

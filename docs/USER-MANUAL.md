@@ -66,7 +66,11 @@ Web browsers cannot directly read a visiting guest computer's hard drives for se
 ## 5. Built-In Previewer, Media Hub & Readers
 Click any file to open it inline—and click **`⛶ Fullscreen`** (`🗗 Restore`) to expand any preview to full screen:
 - **Images:** Gallery view with `←` / `→` keyboard navigation.
-- **Videos & Audio:** Instant HTTP `206` Byte-Range seeking for HD/4K movies, plus a persistent bottom Audio Player bar. Open the **Media** tab to browse all photos/videos/music on a drive (and link **Jellyfin** in ⚙ Settings if installed).
+- **Videos & Audio + Built-In UPnP / DLNA Media Server for VLC:**
+  - Instant HTTP `206` Byte-Range seeking for HD/4K movies, plus a persistent bottom Audio Player bar with album art.
+  - Open the **Media** tab to add media folders (such as `D:\music` and `D:\movies`)—or automatically include pinned folders—and browse by **Folders, Albums, Artists, Genres, or All Tracks** with embedded & folder album art.
+  - **Play in VLC (Desktop, Android, iOS) & Smart TVs:** Open *VLC → View → Playlist → Local Network → Universal Plug'n'Play → HomeLAN Media (<PC Name>)* (ensure Windows Firewall allows `UDP 1900` & `TCP 8095`), OR paste the 1-click **VLC XSPF** / **M3U8** playlist URL into *VLC → Media → Open Network Stream*.
+  - **Consolidate Media Across Drives:** Click **📦 Consolidate Drives** in the Media Hub to safely scan all local drives, filter by type/size/name, preview source → destination paths, and move or copy all music into `D:\music` and videos into `D:\movies` (auto-creating `D:\movies`, bringing along `.srt` subtitles & cover art, and registering both in the DLNA Media Server).
 - **Comic Books (`.cbz`, `.cbr`, `.cb7`, `.cbt`):** Built-in Comic Reader with natural page sorting, page slider, **Fit Height / Fit Width / 2-Page** spread toggle, click left/right side or arrow keys to flip pages, and next-page preloading.
 - **E-Books (`.epub`):** Clean chapter-by-chapter book reader.
 - **Office & Data (`.docx`, `.xlsx`, `.pptx`, `.csv`, `.tsv`):** Zero-dependency Word document, multi-sheet Excel/CSV table, and PowerPoint slide previews.
