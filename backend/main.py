@@ -103,6 +103,7 @@ from .projects import project_manager
 from .readers import get_comic_info, get_comic_page_response, read_epub_book, read_office_document
 from .runner import list_installed_apps, open_file_with_app, open_terminal_at_folder, run_script, run_shell_command
 from .setup_hub import (
+    check_and_update_from_git,
     create_suite_bundle_zip,
     find_built_android_apk,
     get_autostart_status,
@@ -1351,6 +1352,15 @@ def api_setup_autostart(payload: AutoStartRequest) -> dict[str, Any]:
     if payload.action == "remove":
         return remove_autostart()
     return install_autostart()
+
+
+@app.post("/api/setup/check-update")
+def api_setup_check_update() -> dict[str, Any]:
+    """One-click Git check: fetches origin, compares commits, and only pulls & restarts if newer."""
+    try:
+        return check_and_update_from_git(auto_restart=True)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/setup/update-restart")

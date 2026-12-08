@@ -58,6 +58,17 @@ def main() -> None:
     if port != preferred:
         print(f"Note: Port {preferred} is in use by another app; switching HomeLAN Suite to port {port}.")
 
+    # Fast offline-safe Git check on boot (works for Auto-Start / pythonw.exe too)
+    if os.environ.get("HOMELAN_SKIP_AUTO_PULL") != "1":
+        try:
+            from .setup_hub import check_and_update_from_git
+
+            upd = check_and_update_from_git(auto_restart=False, timeout=8)
+            if upd.get("updated"):
+                print(f"  [Auto-Update] {upd.get('message')}")
+        except Exception:
+            pass
+
     # Persist actual listening port so LAN discovery & UI sidebar match
     state_manager.state["port"] = port
     state_manager.save()

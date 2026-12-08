@@ -199,37 +199,47 @@ def remove_autostart() -> dict[str, Any]:
 
 
 def _run_git(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run(
         ["git", *args],
         cwd=str(BASE_DIR),
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
 def get_git_status() -> dict[str, Any]:
-    """Return current git branch, short commit hash, and commit message for this PC's HomeLAN checkout."""
+    """Return current git branch, short commit hash, commit timestamp, and message for this PC."""
     if not (BASE_DIR / ".git").exists() or not shutil.which("git"):
         return {
             "is_git_repo": False,
             "branch": "",
             "commit": "",
+            "commit_ts": 0,
             "commit_subject": "",
             "dirty": False,
         }
     try:
         br = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], timeout=6)
-        rev = _run_git(["log", "-1", "--format=%h|%s"], timeout=6)
+        rev = _run_git(["log", "-1", "--format=%h|%ct|%s"], timeout=6)
         st = _run_git(["status", "--porcelain"], timeout=6)
-        commit_hash, subject = "", ""
+        commit_hash, commit_ts, subject = "", 0, ""
         if rev.returncode == 0 and "|" in rev.stdout:
-            commit_hash, subject = rev.stdout.strip().split("|", 1)
+            parts = rev.stdout.strip().split("|", 2)
+            commit_hash = parts[0].strip()
+            if len(parts) >= 2 and parts[1].strip().isdigit():
+                commit_ts = int(parts[1].strip())
+            if len(parts) >= 3:
+                subject = parts[2].strip()
         return {
             "is_git_repo": True,
             "branch": br.stdout.strip() if br.returncode == 0 else "",
-            "commit": commit_hash.strip(),
-            "commit_subject": subject.strip(),
+            "commit": commit_hash,
+            "commit_ts": commit_ts,
+            "commit_subject": subject,
             "dirty": bool(st.stdout.strip()) if st.returncode == 0 else False,
         }
     except Exception:
@@ -237,6 +247,7 @@ def get_git_status() -> dict[str, Any]:
             "is_git_repo": True,
             "branch": "",
             "commit": "",
+            "commit_ts": 0,
             "commit_subject": "",
             "dirty": False,
         }
@@ -379,6 +390,101 @@ def run_git_pull(install_deps: bool = False, peer_url: str = "") -> dict[str, An
         "branch": after.get("branch", ""),
         "output": "\n".join(output_lines) or "Already up to date.",
         "deps_note": deps_output,
+    }
+
+
+def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> dict[str, Any]:
+    """
+    One-click Git update check for any PC:
+    1. Fetches origin/<branch> (non-interactive, bounded timeout).
+    2. Compares remote commit hash & timestamp against local HEAD.
+    3. If already up to date -> returns immediately (NO restart).
+    4. If a newer commit is found -> fast-forwards with `git pull --ff-only`
+       and optionally restarts this HomeLAN server cleanly.
+    """
+    if not (BASE_DIR / ".git").exists():
+        raise RuntimeError("This folder is not a Git repository (installed from ZIP). Clone with git to enable direct Git updates.")
+    if not shutil.which("git"):
+        raise RuntimeError("Git is not installed on this PC.")
+
+    before = get_git_status()
+    branch = before.get("branch") or "main"
+    try:
+        fetch = _run_git(["fetch", "origin", branch], timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Timed out contacting GitHub (offline or slow network).") from exc
+
+    if fetch.returncode != 0:
+        err = (fetch.stderr or fetch.stdout or "").strip()
+        raise RuntimeError(f"Could not reach GitHub: {err[:220] or 'git fetch failed'}")
+
+    rev = _run_git(["log", "-1", "--format=%h|%ct|%s", f"origin/{branch}"], timeout=6)
+    remote_hash, remote_ts, remote_subject = "", 0, ""
+    if rev.returncode == 0 and "|" in rev.stdout:
+        parts = rev.stdout.strip().split("|", 2)
+        remote_hash = parts[0].strip()
+        if len(parts) >= 2 and parts[1].strip().isdigit():
+            remote_ts = int(parts[1].strip())
+        if len(parts) >= 3:
+            remote_subject = parts[2].strip()
+
+    local_hash = before.get("commit", "")
+    local_ts = int(before.get("commit_ts") or 0)
+
+    # Check if remote is actually ahead of HEAD
+    ahead_proc = _run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], timeout=6)
+    behind_count = int(ahead_proc.stdout.strip()) if ahead_proc.returncode == 0 and ahead_proc.stdout.strip().isdigit() else 0
+
+    if behind_count == 0 or (local_hash and local_hash == remote_hash):
+        return {
+            "status": "up_to_date",
+            "updated": False,
+            "restarting": False,
+            "branch": branch,
+            "commit": local_hash,
+            "commit_ts": local_ts,
+            "commit_subject": before.get("commit_subject", ""),
+            "message": f"Already up to date ({branch} @ {local_hash}).",
+        }
+
+    # Newer commit found -> pull cleanly!
+    pull_proc = _run_git(["pull", "--ff-only", "origin", branch], timeout=max(timeout, 60))
+    if pull_proc.returncode != 0:
+        # Fallback to standard pull if fast-forward wasn't possible
+        pull_proc = _run_git(["pull", "origin", branch], timeout=max(timeout, 60))
+    if pull_proc.returncode != 0:
+        err = (pull_proc.stderr or pull_proc.stdout or "").strip()
+        raise RuntimeError(f"Found newer commit {remote_hash}, but git pull failed: {err[:240]}")
+
+    after = get_git_status()
+    if "requirements.txt" in (pull_proc.stdout or "") and (BASE_DIR / "requirements.txt").is_file():
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "-r", str(BASE_DIR / "requirements.txt")],
+                cwd=str(BASE_DIR),
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        except Exception:
+            pass
+
+    restart_info = schedule_server_restart(delay_sec=0.8) if auto_restart else None
+    return {
+        "status": "updated",
+        "updated": True,
+        "restarting": bool(restart_info),
+        "branch": branch,
+        "before_commit": local_hash,
+        "after_commit": after.get("commit") or remote_hash,
+        "commit_ts": after.get("commit_ts") or remote_ts,
+        "commit_subject": after.get("commit_subject") or remote_subject,
+        "commits_pulled": behind_count,
+        "message": (
+            f"Updated {local_hash} → {after.get('commit') or remote_hash} "
+            f"({behind_count} new commit{'s' if behind_count != 1 else ''})"
+            + (" — restarting…" if restart_info else ".")
+        ),
     }
 
 

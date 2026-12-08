@@ -69,6 +69,9 @@
 
       <div class="topbar-right">
         <div class="sys-mini" id="sysStatsBadge" title="Local CPU / RAM">--</div>
+        <button id="btnTopbarCheckUpdate" class="icon-btn" title="Check Git & Update" aria-label="Check for Updates">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
         <button id="btnOpenManual" class="icon-btn" title="User Manual & Help" aria-label="User Manual">?</button>
         <button id="btnThemeToggle" class="icon-btn" title="Switch Light / Dark Theme" aria-label="Toggle Theme">
           <svg id="themeIconSun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -720,22 +723,15 @@
 
           <div class="panel-card">
             <div class="panel-header-row">
-              <h3>🔄 1-Click Update &amp; Restart (Works With or Without Git)</h3>
+              <h3>🔄 Check Git &amp; Update</h3>
               <span id="setupGitBadge" class="badge">Checking…</span>
             </div>
-            <p class="muted" id="setupGitInfo" style="margin:0;">Pull the latest HomeLAN Suite code from GitHub (or sync directly from an updated LAN PC if Git isn't installed) and restart automatically.</p>
+            <p class="muted" id="setupGitInfo" style="margin:0;">Checks GitHub directly for a newer commit on this PC — if one is found, pulls and restarts automatically.</p>
             <div class="action-group" style="margin-top:10px; flex-wrap:wrap;">
-              <input id="setupUpdatePin" type="password" inputmode="numeric" class="cons-pin-input" style="width:120px;" placeholder="PIN (1234)" />
-              <button id="btnSetupUpdateAll" class="btn btn-primary">🌐 Update &amp; Restart ALL Online PCs</button>
-              <button id="btnSetupPullRestart" class="btn btn-ghost">⬇ Update &amp; Restart Selected PC</button>
-              <button id="btnSetupPullOnly" class="btn btn-ghost">⬇ Pull Only</button>
-              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart PC</button>
-              <label class="toggle-chip" title="Also run pip install -r requirements.txt during update">
-                <input id="setupUpdateInstallDeps" type="checkbox" />
-                <span>Re-check pip packages</span>
-              </label>
+              <button id="btnSetupCheckUpdate" class="btn btn-primary">🔄 Check Git &amp; Update Now</button>
+              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart Server</button>
             </div>
-            <pre id="setupUpdateOut" class="terminal-output hidden" style="margin-top:10px; max-height:200px;"></pre>
+            <pre id="setupUpdateOut" class="terminal-output hidden" style="margin-top:10px; max-height:160px;"></pre>
           </div>
 
           <div class="two-col-grid">
@@ -1013,6 +1009,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261208c"></script>
+  <script src="/static/app.js?v=20261208d"></script>
 </body>
 </html>
