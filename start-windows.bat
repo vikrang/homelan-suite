@@ -19,5 +19,13 @@ if not exist ".venv\Scripts\python.exe" (
     ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 )
 
+if exist ".git" (
+    where git >nul 2>&1
+    if not errorlevel 1 (
+        echo Checking for updates from GitHub...
+        git pull --ff-only >nul 2>&1
+    )
+)
+
 ".venv\Scripts\python.exe" -m backend.run
 pause

@@ -242,12 +242,100 @@ def get_git_status() -> dict[str, Any]:
         }
 
 
-def run_git_pull(install_deps: bool = False) -> dict[str, Any]:
-    """Run `git pull` in BASE_DIR and optionally update Python dependencies if requirements.txt changed."""
-    if not (BASE_DIR / ".git").exists():
-        raise RuntimeError(f"This installation ({BASE_DIR}) is not a Git repository.")
-    if not shutil.which("git"):
-        raise RuntimeError("Git is not installed or not on PATH on this machine.")
+GITHUB_MAIN_ZIP_URL = "https://github.com/vikrang/homelan-suite/archive/refs/heads/main.zip"
+_PRESERVE_TOP_DIRS = {".venv", "venv", "data", ".git", "__pycache__"}
+
+
+def _sync_from_zip_url(zip_url: str, label: str, install_deps: bool = False) -> dict[str, Any]:
+    """Download a HomeLAN Suite ZIP (from a peer PC or GitHub) and apply it over BASE_DIR safely."""
+    import urllib.request
+
+    tmp_zip = Path(tempfile.mktemp(prefix="homelan_upd_", suffix=".zip"))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="homelan_upd_dir_"))
+    try:
+        req = urllib.request.Request(zip_url, headers={"User-Agent": "HomeLAN-Suite-Updater/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            tmp_zip.write_bytes(resp.read())
+
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            zf.extractall(tmp_dir)
+
+        # Locate extracted root folder (e.g., homelan-suite/ or homelan-suite-main/)
+        entries = [p for p in tmp_dir.iterdir() if p.is_dir()]
+        src_root = entries[0] if len(entries) == 1 and (entries[0] / "backend").is_dir() else tmp_dir
+        if not (src_root / "backend").is_dir():
+            raise RuntimeError("Downloaded archive does not look like a HomeLAN Suite bundle.")
+
+        copied = 0
+        for root, dirs, files in os.walk(src_root):
+            rel_root = Path(root).relative_to(src_root)
+            if rel_root.parts and rel_root.parts[0] in _PRESERVE_TOP_DIRS:
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs if d not in _PRESERVE_TOP_DIRS]
+            dest_dir = BASE_DIR / rel_root
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            for fname in files:
+                src_file = Path(root) / fname
+                dst_file = dest_dir / fname
+                shutil.copy2(str(src_file), str(dst_file))
+                copied += 1
+
+        deps_output = ""
+        if install_deps and (BASE_DIR / "requirements.txt").is_file():
+            try:
+                p_pip = subprocess.run(
+                    [sys.executable, "-m", "pip", "install", "-q", "-r", str(BASE_DIR / "requirements.txt")],
+                    cwd=str(BASE_DIR),
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                deps_output = "Dependencies verified." if p_pip.returncode == 0 else "Dependency check had warnings."
+            except Exception as exc:
+                deps_output = f"Dependency check skipped: {exc}"
+
+        return {
+            "status": "updated",
+            "updated": True,
+            "method": label,
+            "before_commit": "zip",
+            "after_commit": "latest",
+            "commit_subject": f"Synced {copied} files via {label}",
+            "branch": "main",
+            "output": f"Synced {copied} files cleanly from {zip_url} (data/ and .venv/ preserved).",
+            "deps_note": deps_output,
+        }
+    finally:
+        tmp_zip.unlink(missing_ok=True)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def run_git_pull(install_deps: bool = False, peer_url: str = "") -> dict[str, Any]:
+    """
+    Update HomeLAN Suite in BASE_DIR:
+    1. If this folder is a Git repo and git is installed -> runs `git pull`.
+    2. Otherwise (ZIP install or no Git installed) -> automatically downloads the latest
+       suite bundle from `peer_url` (updated LAN peer) or GitHub `main.zip`.
+    """
+    has_git = (BASE_DIR / ".git").exists() and bool(shutil.which("git"))
+    if not has_git:
+        errors: list[str] = []
+        clean_peer = (peer_url or "").strip().rstrip("/")
+        if clean_peer.startswith(("http://", "https://")):
+            try:
+                return _sync_from_zip_url(
+                    f"{clean_peer}/api/setup/download-suite",
+                    label=f"LAN peer ({clean_peer})",
+                    install_deps=install_deps,
+                )
+            except Exception as exc:
+                errors.append(f"Peer sync failed: {exc}")
+        try:
+            return _sync_from_zip_url(GITHUB_MAIN_ZIP_URL, label="GitHub main.zip", install_deps=install_deps)
+        except Exception as exc:
+            errors.append(f"GitHub ZIP failed: {exc}")
+            raise RuntimeError("Could not update automatically (" + "; ".join(errors) + ")") from exc
 
     before = get_git_status()
     try:
@@ -284,6 +372,7 @@ def run_git_pull(install_deps: bool = False) -> dict[str, Any]:
     return {
         "status": "updated" if updated else "up_to_date",
         "updated": updated,
+        "method": "git",
         "before_commit": before.get("commit", ""),
         "after_commit": after.get("commit", ""),
         "commit_subject": after.get("commit_subject", ""),

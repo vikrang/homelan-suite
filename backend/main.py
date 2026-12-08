@@ -151,9 +151,12 @@ app.add_middleware(
 @app.middleware("http")
 async def no_cache_api_middleware(request: Request, call_next):
     response = await call_next(request)
-    if request.url.path.startswith("/api/"):
+    p = request.url.path
+    if p.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
+    elif p in ("/", "/static/app.js", "/static/styles.css"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
     return response
 
 
@@ -404,6 +407,13 @@ class UpdateRestartRequest(BaseModel):
     pull: bool = True
     restart: bool = True
     install_deps: bool = False
+    source_peer_url: str = ""
+
+
+class UpdateAllRequest(BaseModel):
+    pin: str
+    install_deps: bool = False
+    restart_self: bool = True
 
 
 class PrinterActionRequest(BaseModel):
@@ -1350,12 +1360,102 @@ def api_setup_update_restart(payload: UpdateRestartRequest) -> dict[str, Any]:
     result: dict[str, Any] = {"pull": None, "restart": None}
     if payload.pull:
         try:
-            result["pull"] = run_git_pull(install_deps=payload.install_deps)
+            result["pull"] = run_git_pull(
+                install_deps=payload.install_deps,
+                peer_url=payload.source_peer_url,
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload.restart:
         result["restart"] = schedule_server_restart(delay_sec=0.8)
     return result
+
+
+@app.post("/api/setup/update-all")
+async def api_setup_update_all(payload: UpdateAllRequest) -> dict[str, Any]:
+    """
+    1-click fleet update: updates This PC from GitHub (git pull or ZIP), then updates & restarts
+    every online HomeLAN peer on the LAN (falling back to syncing This PC's bundle if a peer has no Git),
+    and finally restarts This PC.
+    """
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+
+    me = state_manager.public_settings()
+    my_base = f"http://{me['ip']}:{me['port']}"
+    results: list[dict[str, Any]] = []
+
+    # 1. Update local PC first so its /api/setup/download-suite bundle has the newest code for peers
+    local_entry: dict[str, Any] = {
+        "name": me["node_name"],
+        "ip": me["ip"],
+        "is_self": True,
+        "ok": True,
+        "detail": "",
+    }
+    try:
+        pull_res = run_git_pull(install_deps=payload.install_deps)
+        local_entry["status"] = pull_res.get("status", "updated")
+        local_entry["method"] = pull_res.get("method", "git")
+        local_entry["detail"] = pull_res.get("output", "")
+    except RuntimeError as exc:
+        local_entry["ok"] = False
+        local_entry["status"] = "error"
+        local_entry["detail"] = str(exc)
+    results.append(local_entry)
+
+    # 2. Update & restart every online HomeLAN peer (passing my_base for automatic no-Git peer sync)
+    peers = [
+        d for d in discovery_service.get_all_devices()
+        if not d.get("is_self") and d.get("homelan_online") and d.get("base_url")
+    ]
+    if peers:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            for peer in peers:
+                p_rec: dict[str, Any] = {
+                    "name": peer.get("name") or peer.get("ip", ""),
+                    "ip": peer.get("ip", ""),
+                    "is_self": False,
+                    "ok": False,
+                    "status": "error",
+                    "detail": "",
+                }
+                try:
+                    resp = await client.post(
+                        f"{peer['base_url']}/api/setup/update-restart",
+                        json={
+                            "pin": payload.pin,
+                            "pull": True,
+                            "restart": True,
+                            "install_deps": payload.install_deps,
+                            "source_peer_url": my_base,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        p_pull = data.get("pull") or {}
+                        p_rec["ok"] = True
+                        p_rec["status"] = p_pull.get("status", "updated")
+                        p_rec["method"] = p_pull.get("method", "git")
+                        p_rec["detail"] = p_pull.get("output") or "Updated & restarting"
+                    else:
+                        try:
+                            detail = resp.json().get("detail", resp.text)
+                        except Exception:
+                            detail = resp.text[:200]
+                        p_rec["detail"] = f"HTTP {resp.status_code}: {detail}"
+                except Exception as exc:
+                    p_rec["detail"] = str(exc)
+                results.append(p_rec)
+
+    # 3. Schedule local restart after all peers have already received/downloaded the update
+    self_restart = schedule_server_restart(delay_sec=1.0) if payload.restart_self else None
+    return {
+        "devices": results,
+        "updated_count": sum(1 for r in results if r["ok"]),
+        "total_count": len(results),
+        "restart": self_restart,
+    }
 
 
 @app.get("/api/setup/download-suite")

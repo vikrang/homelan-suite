@@ -14,4 +14,9 @@ if [ ! -x ".venv/bin/python" ]; then
   .venv/bin/python -m pip install -r requirements.txt
 fi
 
+if [ -d ".git" ] && command -v git >/dev/null 2>&1; then
+  echo "Checking for updates from GitHub..."
+  git pull --ff-only >/dev/null 2>&1 || true
+fi
+
 exec .venv/bin/python -m backend.run --no-open

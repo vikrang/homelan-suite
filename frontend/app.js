@@ -6668,6 +6668,8 @@
     const savedPin = sessionStorage.getItem("hl_pin") || "";
     const pinInput = $("#setupPinInput");
     if (pinInput && !pinInput.value && savedPin) pinInput.value = savedPin;
+    const updPinInput = $("#setupUpdatePin");
+    if (updPinInput && !updPinInput.value && savedPin) updPinInput.value = savedPin;
 
     try {
       const data = await apiFetch("/setup/status");
@@ -6694,15 +6696,15 @@
           gitBadge.textContent = "Git Repo";
           gitBadge.className = "badge";
         } else {
-          gitBadge.textContent = "ZIP Install (no .git)";
-          gitBadge.className = "badge badge-offline";
+          gitBadge.textContent = "ZIP Install (Auto-Sync Ready)";
+          gitBadge.className = "badge badge-online";
         }
       }
       if (gitInfo) {
         const pcName = data.node?.node_name || "this PC";
         gitInfo.innerHTML = git.is_git_repo
-          ? `Selected machine: <strong>${esc(pcName)}</strong>${git.commit_subject ? ` • Latest commit: <em>${esc(git.commit_subject)}</em>` : ""}. Uses your Security PIN below (default: <code>1234</code>).`
-          : `<strong>${esc(pcName)}</strong> was installed from a ZIP (not Git). Clone with <code>git clone</code> to enable 1-click <code>git pull</code> updates, or use <strong>Restart Server</strong>.`;
+          ? `Selected machine: <strong>${esc(pcName)}</strong>${git.commit_subject ? ` • Latest commit: <em>${esc(git.commit_subject)}</em>` : ""}. Click <strong>Update &amp; Restart ALL Online PCs</strong> to update every machine on your LAN at once.`
+          : `Selected machine: <strong>${esc(pcName)}</strong> (ZIP install — no Git required). 1-click update automatically syncs the latest code from your updated LAN PC or GitHub and restarts.`;
       }
       const lanUrl = data.lan_url || window.location.origin;
       const urlEl = $("#setupLanUrl");
@@ -8017,34 +8019,73 @@
     $("#btnInstallAutostart").addEventListener("click", () => handleAutostart("install"));
     $("#btnRemoveAutostart").addEventListener("click", () => handleAutostart("remove"));
 
-    const handleUpdateRestart = async (pull, restart, triggerBtn) => {
-      const pin = ($("#setupPinInput")?.value || "").trim() || sessionStorage.getItem("hl_pin") || "";
-      if (!pin) {
-        toast("Enter your Security PIN below (default: 1234)", "error");
-        $("#setupPinInput")?.focus();
-        return;
+    const readSetupPin = () => {
+      const p = ($("#setupUpdatePin")?.value || "").trim()
+        || ($("#setupPinInput")?.value || "").trim()
+        || sessionStorage.getItem("hl_pin")
+        || "";
+      if (!p) {
+        toast("Enter your Security PIN (default: 1234)", "error");
+        ($("#setupUpdatePin") || $("#setupPinInput"))?.focus();
       }
+      return p;
+    };
+
+    const waitForReconnect = async (probeBaseUrl, outEl, reloadPage) => {
+      let reconnected = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        await new Promise((r) => setTimeout(r, 1200));
+        try {
+          const probe = await fetch(`${probeBaseUrl}/setup/status`, { cache: "no-store" });
+          if (probe.ok) {
+            reconnected = true;
+            break;
+          }
+        } catch (_) {
+          // Still restarting
+        }
+      }
+      if (reconnected) {
+        if (outEl) outEl.textContent += "\n✅ Back online!";
+        toast("HomeLAN Suite updated & back online!", "success");
+        if (reloadPage) {
+          window.location.reload();
+        } else {
+          await loadSetupView();
+        }
+      } else if (outEl) {
+        outEl.textContent += "\n⚠ Still starting up — click Refresh in a few seconds.";
+      }
+    };
+
+    const handleUpdateRestart = async (pull, restart, triggerBtn) => {
+      const pin = readSetupPin();
+      if (!pin) return;
       const installDeps = !!$("#setupUpdateInstallDeps")?.checked;
       const outEl = $("#setupUpdateOut");
       const origLabel = triggerBtn ? triggerBtn.textContent : "";
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        triggerBtn.textContent = pull && restart ? "⏳ Pulling & Restarting…" : pull ? "⏳ Pulling…" : "⏳ Restarting…";
+        triggerBtn.textContent = pull && restart ? "⏳ Updating & Restarting…" : pull ? "⏳ Updating…" : "⏳ Restarting…";
       }
       if (outEl) {
         outEl.classList.remove("hidden");
-        outEl.textContent = pull ? "Running git pull on selected machine…" : "Scheduling server restart…";
+        outEl.textContent = pull ? "Updating selected machine (git pull or automatic peer/GitHub sync)…" : "Scheduling server restart…";
       }
       try {
+        const localDev = (state.devices || []).find((d) => d.is_self);
+        const sourcePeerUrl = state.activeNodeId !== "local"
+          ? (localDev?.base_url || window.location.origin)
+          : "";
         const res = await apiFetch("/setup/update-restart", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin, pull, restart, install_deps: installDeps }),
+          body: JSON.stringify({ pin, pull, restart, install_deps: installDeps, source_peer_url: sourcePeerUrl }),
         });
         sessionStorage.setItem("hl_pin", pin);
         const lines = [];
         if (res.pull) {
-          lines.push(`[git pull] ${res.pull.status} (${res.pull.before_commit || "?"} -> ${res.pull.after_commit || "?"})`);
+          lines.push(`[update via ${res.pull.method || "git"}] ${res.pull.status} (${res.pull.before_commit || "?"} -> ${res.pull.after_commit || "?"})`);
           if (res.pull.output) lines.push(res.pull.output);
           if (res.pull.deps_note) lines.push(res.pull.deps_note);
         }
@@ -8055,34 +8096,9 @@
 
         if (restart) {
           toast("Server is restarting… waiting for reconnect", "info");
-          const targetBase = apiBase();
-          const isLocalNode = state.activeNodeId === "local";
-          let reconnected = false;
-          for (let attempt = 0; attempt < 25; attempt++) {
-            await new Promise((r) => setTimeout(r, 1200));
-            try {
-              const probe = await fetch(`${targetBase}/setup/status`, { cache: "no-store" });
-              if (probe.ok) {
-                reconnected = true;
-                break;
-              }
-            } catch (_) {
-              // Still restarting
-            }
-          }
-          if (reconnected) {
-            if (outEl) outEl.textContent += "\n✅ Back online!";
-            toast("HomeLAN Suite is back online!", "success");
-            if (isLocalNode) {
-              window.location.reload();
-            } else {
-              await loadSetupView();
-            }
-          } else {
-            if (outEl) outEl.textContent += "\n⚠ Still starting up — click Refresh in a few seconds.";
-          }
+          await waitForReconnect(apiBase(), outEl, state.activeNodeId === "local");
         } else {
-          toast(res.pull?.updated ? "Pulled latest updates from GitHub!" : "Already up to date!", "success");
+          toast(res.pull?.updated ? "Updated to latest version!" : "Already up to date!", "success");
           await loadSetupView();
         }
       } catch (err) {
@@ -8095,6 +8111,50 @@
         }
       }
     };
+
+    const handleUpdateAllDevices = async (triggerBtn) => {
+      const pin = readSetupPin();
+      if (!pin) return;
+      const installDeps = !!$("#setupUpdateInstallDeps")?.checked;
+      const outEl = $("#setupUpdateOut");
+      const origLabel = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "⏳ Updating ALL Online PCs…";
+      }
+      if (outEl) {
+        outEl.classList.remove("hidden");
+        outEl.textContent = "Updating This PC and syncing every online HomeLAN PC on your LAN…";
+      }
+      try {
+        const resp = await fetch("/api/setup/update-all", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin, install_deps: installDeps, restart_self: true }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        sessionStorage.setItem("hl_pin", pin);
+        const lines = (data.devices || []).map((d) => {
+          const icon = d.ok ? "✅" : "⚠️";
+          return `${icon} ${d.name} (${d.ip}): [${d.status || (d.ok ? "ok" : "error")}${d.method ? " / " + d.method : ""}] ${d.detail || ""}`;
+        });
+        lines.push(`\nUpdated ${data.updated_count || 0}/${data.total_count || 0} online PC(s). Restarting and waiting to reconnect…`);
+        if (outEl) outEl.textContent = lines.join("\n");
+        toast(`Updating ${data.updated_count || 0}/${data.total_count || 0} PC(s)… restarting`, "info");
+        await waitForReconnect("/api", outEl, true);
+      } catch (err) {
+        if (outEl) outEl.textContent = `Error: ${err.message}`;
+        toast(err.message, "error");
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origLabel;
+        }
+      }
+    };
+
+    $("#btnSetupUpdateAll")?.addEventListener("click", (e) => handleUpdateAllDevices(e.currentTarget));
     $("#btnSetupPullRestart")?.addEventListener("click", (e) => handleUpdateRestart(true, true, e.currentTarget));
     $("#btnSetupPullOnly")?.addEventListener("click", (e) => handleUpdateRestart(true, false, e.currentTarget));
     $("#btnSetupRestartOnly")?.addEventListener("click", (e) => handleUpdateRestart(false, true, e.currentTarget));
