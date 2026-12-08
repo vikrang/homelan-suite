@@ -8040,22 +8040,54 @@
     };
 
     const dismissedUpdateKeys = new Set();
+    let latestUpdateData = null;
 
-    async function checkUpdateBanner(force = false, showToast = false) {
+    function openUpdateChangelogModal(data) {
+      if (!data) return;
+      const pc = data.node_name || "This PC";
+      const changes = Array.isArray(data.changelog) && data.changelog.length
+        ? data.changelog
+        : (data.remote_subject ? [data.remote_subject] : ["Bug fixes and improvements"]);
+      const listHtml = changes.map((c) => `<li style="margin:4px 0;">${esc(c)}</li>`).join("");
+
+      openDialog("Update Available", `
+        <div class="form-stack">
+          <p style="margin:0;">A new version of <strong>HomeLAN Suite</strong> is available for <strong>${esc(pc)}</strong>.</p>
+          <div class="info-box" style="margin:4px 0;">
+            <strong>What's New</strong>
+            <ul style="margin:8px 0 0 18px; padding:0;">${listHtml}</ul>
+          </div>
+          <div class="action-group" style="justify-content:flex-end; margin-top:6px;">
+            <button type="button" id="btnModalUpdateLater" class="btn btn-ghost">Later</button>
+            <button type="button" id="btnModalUpdateInstall" class="btn btn-primary">Install Update</button>
+          </div>
+        </div>`);
+
+      $("#btnModalUpdateLater")?.addEventListener("click", () => closeModal("dialogModal"));
+      $("#btnModalUpdateInstall")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        closeModal("dialogModal");
+        await runInstallLatestUpdate(btn);
+      });
+    }
+
+    async function checkUpdateBanner(force = false, interactive = false) {
       const banner = $("#updateNotifyBanner");
       const msgEl = $("#updateBannerMsg");
       const dotEl = $("#topbarUpdateDot");
       const topBtn = $("#btnTopbarCheckUpdate");
       const targetNode = state.activeNodeId;
+      if (interactive) toast("Checking for updates…", "info");
       try {
         const data = await apiFetch(`/setup/update-status?force=${force ? "true" : "false"}`);
         if (state.activeNodeId !== targetNode) return;
+        latestUpdateData = data;
         const avail = !!data.update_available;
         if (dotEl) dotEl.classList.toggle("hidden", !avail);
         if (topBtn) {
           topBtn.title = avail
-            ? `Update available for ${data.node_name || "this PC"} (${data.behind_count} new commit(s)) — Click to review`
-            : `Check for Updates (${data.local_commit || "latest"})`;
+            ? `New version available for ${data.node_name || "this PC"} — Click to view what's new`
+            : "Check for Updates";
         }
         const key = `${targetNode}:${data.remote_commit || ""}`;
         if (avail) {
@@ -8063,65 +8095,65 @@
             const pc = data.node_name || "This PC";
             const what = data.remote_subject ? ` — ${data.remote_subject}` : "";
             msgEl.innerHTML =
-              `A newer version of HomeLAN Suite is ready for <strong>${esc(pc)}</strong>${esc(what)}.`;
+              `New version ready for <strong>${esc(pc)}</strong>${esc(what)}.`;
           }
           if (force) dismissedUpdateKeys.delete(key);
           if (banner && !dismissedUpdateKeys.has(key)) {
             banner.classList.remove("hidden");
             banner.dataset.updateKey = key;
           }
-          if (showToast) {
-            toast(`A new update is ready for ${data.node_name || "this PC"} — click Install Update above.`, "info");
+          if (interactive) {
+            openUpdateChangelogModal(data);
           }
         } else {
           if (banner) banner.classList.add("hidden");
-          if (showToast) {
+          if (interactive) {
             if (data.error) {
               toast(`Could not check updates on ${data.node_name || "this PC"}: ${data.error}`, "error");
             } else {
-              toast(`✅ ${data.node_name || "This PC"} is already on the latest version.`, "success");
+              toast(`✅ ${data.node_name || "This PC"} is on the latest version.`, "success");
             }
           }
         }
       } catch (err) {
         if (banner) banner.classList.add("hidden");
         if (dotEl) dotEl.classList.add("hidden");
-        if (showToast) toast(`Could not check updates: ${err.message}`, "error");
+        if (interactive) toast(`Could not check updates: ${err.message}`, "error");
       }
     }
     window.__homelanCheckUpdateBanner = checkUpdateBanner;
 
-    const runOneClickGitCheckUpdate = async (triggerBtn) => {
+    const runInstallLatestUpdate = async (triggerBtn) => {
       const outEl = $("#setupUpdateOut");
       const banner = $("#updateNotifyBanner");
       const origHtml = triggerBtn ? triggerBtn.innerHTML : "";
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        triggerBtn.textContent = "⏳ Updating…";
+        triggerBtn.textContent = "⏳ Installing…";
       }
       if (outEl) {
         outEl.classList.remove("hidden");
-        outEl.textContent = "Checking and installing the latest HomeLAN Suite update…";
+        outEl.textContent = "Installing the latest HomeLAN Suite update…";
       }
-      toast("Updating HomeLAN Suite…", "info");
+      toast("Installing update…", "info");
       try {
         const res = await apiFetch("/setup/check-update", { method: "POST" });
         if (outEl) {
           outEl.classList.remove("hidden");
           outEl.textContent = res.updated
-            ? "Latest update installed! Restarting HomeLAN Suite…"
-            : "Already running the latest version.";
+            ? "Update installed! Restarting HomeLAN Suite…"
+            : "You are already on the latest version.";
         }
         if (res.updated && res.restarting) {
           if (banner) banner.classList.add("hidden");
           $("#topbarUpdateDot")?.classList.add("hidden");
-          toast("Update installed! Restarting HomeLAN Suite…", "success");
+          toast("Update installed! Restarting…", "success");
           await waitForReconnect(apiBase(), outEl, state.activeNodeId === "local");
           checkUpdateBanner(false, false);
         } else {
           if (banner) banner.classList.add("hidden");
           $("#topbarUpdateDot")?.classList.add("hidden");
-          toast("✅ Already running the latest version!", "success");
+          toast("✅ You are already on the latest version.", "success");
           if (state.view === "setup") await loadSetupView();
         }
       } catch (err) {
@@ -8148,7 +8180,7 @@
       const outEl = $("#setupUpdateOut");
       const origLabel = triggerBtn ? triggerBtn.textContent : "";
       if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "⏳ Restarting…"; }
-      if (outEl) { outEl.classList.remove("hidden"); outEl.textContent = "Restarting HomeLAN Server…"; }
+      if (outEl) { outEl.classList.remove("hidden"); outEl.textContent = "Restarting HomeLAN Service…"; }
       try {
         await apiFetch("/setup/update-restart", {
           method: "POST",
@@ -8156,7 +8188,7 @@
           body: JSON.stringify({ pin, pull: false, restart: true }),
         });
         sessionStorage.setItem("hl_pin", pin);
-        toast("Restarting server… waiting to reconnect", "info");
+        toast("Restarting service… waiting to reconnect", "info");
         await waitForReconnect(apiBase(), outEl, state.activeNodeId === "local");
       } catch (err) {
         if (outEl) outEl.textContent = `Error: ${err.message}`;
@@ -8167,7 +8199,12 @@
     };
 
     $("#btnTopbarCheckUpdate")?.addEventListener("click", () => checkUpdateBanner(true, true));
-    $("#btnBannerInstallUpdate")?.addEventListener("click", (e) => runOneClickGitCheckUpdate(e.currentTarget));
+    $("#btnSetupCheckUpdate")?.addEventListener("click", () => checkUpdateBanner(true, true));
+    $("#btnBannerChangelog")?.addEventListener("click", () => {
+      if (latestUpdateData) openUpdateChangelogModal(latestUpdateData);
+      else checkUpdateBanner(true, true);
+    });
+    $("#btnBannerInstallUpdate")?.addEventListener("click", (e) => runInstallLatestUpdate(e.currentTarget));
     $("#btnBannerDismissUpdate")?.addEventListener("click", () => {
       const banner = $("#updateNotifyBanner");
       if (banner) {
@@ -8175,7 +8212,6 @@
         banner.classList.add("hidden");
       }
     });
-    $("#btnSetupCheckUpdate")?.addEventListener("click", (e) => runOneClickGitCheckUpdate(e.currentTarget));
     $("#btnSetupRestartOnly")?.addEventListener("click", (e) => runRestartOnly(e.currentTarget));
 
     $("#btnSetupCopyUrl").addEventListener("click", async () => {

@@ -701,6 +701,13 @@ def check_update_status(timeout: int = 15) -> dict[str, Any]:
     behind = int(ahead.stdout.strip()) if ahead.returncode == 0 and ahead.stdout.strip().isdigit() else 0
     base_res["behind_count"] = behind
     base_res["update_available"] = behind > 0 and base_res["remote_commit"] != base_res["local_commit"]
+
+    changelog: list[str] = []
+    if base_res["update_available"]:
+        log_proc = _run_git(["log", "--format=%s", f"HEAD..origin/{branch}", "-n", "15"], timeout=6)
+        if log_proc.returncode == 0:
+            changelog = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]
+    base_res["changelog"] = changelog
     return base_res
 
 

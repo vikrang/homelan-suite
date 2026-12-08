@@ -84,14 +84,15 @@
       </div>
     </header>
 
-    <!-- Automatic Update Available Banner (Antivirus-style Install Prompt) -->
+    <!-- Automatic Update Available Banner -->
     <div id="updateNotifyBanner" class="update-banner hidden" role="status" aria-live="polite">
       <div class="update-banner-text">
         <span class="update-banner-pill">⬆ Update Available</span>
         <span id="updateBannerMsg">A newer version of HomeLAN Suite is ready to install.</span>
       </div>
       <div class="update-banner-actions">
-        <button id="btnBannerInstallUpdate" class="btn btn-primary btn-sm">⬇ Install Update</button>
+        <button id="btnBannerChangelog" class="btn btn-ghost btn-sm">What's New</button>
+        <button id="btnBannerInstallUpdate" class="btn btn-primary btn-sm">Install Update</button>
         <button id="btnBannerDismissUpdate" class="btn btn-ghost btn-sm">Later</button>
       </div>
     </div>
@@ -736,13 +737,13 @@
 
           <div class="panel-card">
             <div class="panel-header-row">
-              <h3>🔄 Software Updates</h3>
+              <h3>Software Updates</h3>
               <span id="setupGitBadge" class="badge">Checking…</span>
             </div>
-            <p class="muted" id="setupGitInfo" style="margin:0;">HomeLAN Suite automatically checks for updates in the background and prompts you to install when a newer version is ready.</p>
+            <p class="muted" id="setupGitInfo" style="margin:0;">Checks automatically for new versions and shows what's new before installing.</p>
             <div class="action-group" style="margin-top:10px; flex-wrap:wrap;">
-              <button id="btnSetupCheckUpdate" class="btn btn-primary">🔄 Check &amp; Install Latest Update</button>
-              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart Service</button>
+              <button id="btnSetupCheckUpdate" class="btn btn-primary">Check for Updates</button>
+              <button id="btnSetupRestartOnly" class="btn btn-ghost">Restart Service</button>
             </div>
             <pre id="setupUpdateOut" class="terminal-output hidden" style="margin-top:10px; max-height:160px;"></pre>
           </div>
@@ -1022,6 +1023,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261208e"></script>
+  <script src="/static/app.js?v=20261208f"></script>
 </body>
 </html>
