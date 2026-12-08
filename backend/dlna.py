@@ -20,7 +20,9 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
 from .config import DATA_DIR, get_all_active_ipv4_interfaces, state_manager
+from .cover_fetcher import get_cached_art_path, get_cached_artist_art_path
 from .files import AUDIO_EXTS, IMAGE_EXTS, SEARCH_SKIP_DIRS, VIDEO_EXTS, classify_file
+from .media import _normalize_album_title, _normalize_artist
 from .media_tags import clear_art_cache, extract_audio_metadata, extract_embedded_art, find_folder_cover
 
 DLNA_META_CACHE_FILE = DATA_DIR / "dlna_meta_cache.json"
@@ -344,6 +346,9 @@ class MediaLibraryIndex:
             audio_items: list[MediaItem] = []
             video_items: list[MediaItem] = []
             photo_items: list[MediaItem] = []
+            embedded_art_by_item: dict[str, tuple[str, str]] = {}
+            folder_albums: dict[str, set[str]] = {}
+            folder_lib_root: dict[str, Path] = {}
             total_folders = 0
 
             # Scan each configured media library
@@ -436,9 +441,6 @@ class MediaLibraryIndex:
                         entry_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
                         item_id = _short_id("itm", f"{lib_id}/{entry_rel}")
 
-                        folder_art_id, folder_art_mime = _get_folder_art(curr_dir, lib_path)
-                        art_id, art_mime = folder_art_id, folder_art_mime
-
                         if cat == "audio":
                             cache_key = str(entry_path)
                             mtime_i = int(st.st_mtime)
@@ -454,8 +456,22 @@ class MediaLibraryIndex:
                                 meta = extract_audio_metadata(entry_path, lib_path)
                                 cache_dirty = True
                             new_meta_cache[cache_key] = {"s": st.st_size, "m": mtime_i, "d": meta}
+
+                            # Normalize album & artist names identically to Music Player so junk tags never collide
+                            raw_alb = meta.get("album", "")
+                            norm_alb = _normalize_album_title(raw_alb) or _normalize_album_title(curr_dir.name) or "Unknown Album"
+                            norm_artist = _normalize_artist(meta.get("artist", "")) or "Unknown Artist"
+                            norm_alb_artist = _normalize_artist(meta.get("album_artist", "")) or norm_artist
+
+                            art_id, art_mime = "", ""
                             if meta.get("has_embedded_art"):
                                 art_id, art_mime = _register_embedded_art(entry_path, meta.get("art_mime", ""))
+                                embedded_art_by_item[item_id] = (art_id, art_mime)
+
+                            dir_key = str(curr_dir)
+                            folder_albums.setdefault(dir_key, set()).add(norm_alb.lower())
+                            folder_lib_root[dir_key] = lib_path
+
                             item = MediaItem(
                                 item_id=item_id,
                                 lib_id=lib_id,
@@ -469,9 +485,9 @@ class MediaLibraryIndex:
                                 size=st.st_size,
                                 mtime=st.st_mtime,
                                 title=meta["title"],
-                                artist=meta["artist"],
-                                album_artist=meta["album_artist"],
-                                album=meta["album"],
+                                artist=norm_artist,
+                                album_artist=norm_alb_artist,
+                                album=norm_alb,
                                 genre=meta["genre"],
                                 year=meta["year"],
                                 track_num=meta["track_num"],
@@ -483,6 +499,7 @@ class MediaLibraryIndex:
                             audio_items.append(item)
                             lib_has_audio = True
                         elif cat == "video":
+                            folder_art_id, folder_art_mime = _get_folder_art(curr_dir, lib_path)
                             item = MediaItem(
                                 item_id=item_id,
                                 lib_id=lib_id,
@@ -497,8 +514,8 @@ class MediaLibraryIndex:
                                 mtime=st.st_mtime,
                                 title=entry_path.stem,
                                 album=curr_dir.name if rel_dir else lib_name,
-                                art_id=art_id,
-                                art_mime=art_mime,
+                                art_id=folder_art_id,
+                                art_mime=folder_art_mime,
                             )
                             video_items.append(item)
                             lib_has_video = True
@@ -573,27 +590,83 @@ class MediaLibraryIndex:
                     photos_folders_node.children_containers.append(lib_cid)
 
             # ---- Build Categorized Music Containers ----
-            # Group by Album (album name + album_artist fallback for uniqueness)
+            # Group case-insensitively by normalized Album / Artist / Genre
             albums_map: dict[str, list[MediaItem]] = {}
+            album_display_name: dict[str, str] = {}
             artists_map: dict[str, list[MediaItem]] = {}
+            artist_display_name: dict[str, str] = {}
             genres_map: dict[str, list[MediaItem]] = {}
 
             for it in audio_items:
-                alb_key = it.album.strip() or "Unknown Album"
-                albums_map.setdefault(alb_key, []).append(it)
-                art_key = (it.album_artist or it.artist).strip() or "Unknown Artist"
-                artists_map.setdefault(art_key, []).append(it)
+                alb_clean = it.album.strip() or "Unknown Album"
+                alb_low = alb_clean.lower()
+                albums_map.setdefault(alb_low, []).append(it)
+                if alb_low not in album_display_name:
+                    album_display_name[alb_low] = alb_clean
+
+                art_clean = (it.album_artist or it.artist).strip() or "Unknown Artist"
+                art_low = art_clean.lower()
+                artists_map.setdefault(art_low, []).append(it)
+                if art_low not in artist_display_name:
+                    artist_display_name[art_low] = art_clean
+
                 gen_key = it.genre.strip() or "Music"
                 genres_map.setdefault(gen_key, []).append(it)
 
-            # Albums
-            for alb_name in sorted(albums_map.keys(), key=lambda s: s.lower()):
+            def _is_dedicated_album_folder(folder_str: str, alb_low_key: str) -> bool:
+                albs = folder_albums.get(folder_str)
+                return bool(albs and len(albs) == 1 and alb_low_key in albs)
+
+            # Albums — resolve each album's own accurate cover (never borrow from a multi-album folder!)
+            album_cover_map: dict[str, tuple[str, str]] = {}
+            for alb_low in sorted(albums_map.keys()):
+                alb_name = album_display_name[alb_low]
                 tracks = sorted(
-                    albums_map[alb_name],
+                    albums_map[alb_low],
                     key=lambda x: (x.disc_num or 999, x.track_num or 9999, x.title.lower()),
                 )
-                cid = _short_id("malb", alb_name.lower())
-                first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
+                cid = _short_id("malb", alb_low)
+
+                # Priority 1: Verified HD album cover from album_art_cache (same source as Music Player)
+                alb_art: tuple[str, str] = ("", "")
+                cached_cov = get_cached_art_path(alb_name)
+                if cached_cov and cached_cov.is_file():
+                    alb_art = _register_file_art(cached_cov)
+
+                # Priority 2: Dedicated single-album folder cover (only if every track in that folder is this album)
+                if not alb_art[0]:
+                    seen_dirs: set[str] = set()
+                    for t in tracks:
+                        d_str = str(t.path.parent)
+                        if d_str in seen_dirs:
+                            continue
+                        seen_dirs.add(d_str)
+                        if _is_dedicated_album_folder(d_str, alb_low):
+                            f_art = _get_folder_art(t.path.parent, folder_lib_root.get(d_str, t.path.parent))
+                            if f_art[0]:
+                                alb_art = f_art
+                                break
+
+                # Priority 3: Embedded cover art from tracks in this album (prefer dedicated album folder tracks first)
+                if not alb_art[0]:
+                    for t in tracks:
+                        if _is_dedicated_album_folder(str(t.path.parent), alb_low) and t.item_id in embedded_art_by_item:
+                            alb_art = embedded_art_by_item[t.item_id]
+                            break
+                if not alb_art[0]:
+                    for t in tracks:
+                        if t.item_id in embedded_art_by_item:
+                            alb_art = embedded_art_by_item[t.item_id]
+                            break
+
+                album_cover_map[alb_low] = alb_art
+
+                # Propagate this album's verified cover to tracks in this album that lacked embedded art
+                if alb_art[0]:
+                    for t in tracks:
+                        if not t.art_id:
+                            t.art_id, t.art_mime = alb_art
+
                 artists_in_alb = {t.artist for t in tracks if t.artist and t.artist != "Unknown Artist"}
                 alb_artist = next(iter(artists_in_alb)) if len(artists_in_alb) == 1 else (
                     "Various Artists" if len(artists_in_alb) > 1 else tracks[0].artist
@@ -603,8 +676,8 @@ class MediaLibraryIndex:
                     parent_id="music:albums",
                     title=alb_name,
                     upnp_class="object.container.album.musicAlbum",
-                    art_id=first_art[0],
-                    art_mime=first_art[1],
+                    art_id=alb_art[0],
+                    art_mime=alb_art[1],
                     artist=alb_artist,
                     genre=tracks[0].genre,
                     subtitle=alb_artist,
@@ -614,36 +687,47 @@ class MediaLibraryIndex:
                 music_albums_node.children_containers.append(cid)
 
             # Artists (with sub-albums if artist has >1 album, or direct tracks if 1 album)
-            for artist_name in sorted(artists_map.keys(), key=lambda s: s.lower()):
-                tracks = artists_map[artist_name]
-                cid = _short_id("mart", artist_name.lower())
-                first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
+            for art_low in sorted(artists_map.keys()):
+                artist_name = artist_display_name[art_low]
+                tracks = artists_map[art_low]
+                cid = _short_id("mart", art_low)
+
+                # Prefer verified artist portrait from cache before falling back to an album cover
+                artist_art: tuple[str, str] = ("", "")
+                cached_artist_cov = get_cached_artist_art_path(artist_name)
+                if cached_artist_cov and cached_artist_cov.is_file():
+                    artist_art = _register_file_art(cached_artist_cov)
+                if not artist_art[0]:
+                    artist_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
+
                 by_alb: dict[str, list[MediaItem]] = {}
                 for t in tracks:
-                    by_alb.setdefault(t.album or "Unknown Album", []).append(t)
+                    by_alb.setdefault((t.album or "Unknown Album").lower(), []).append(t)
 
                 node = ContainerNode(
                     container_id=cid,
                     parent_id="music:artists",
                     title=artist_name,
                     upnp_class="object.container.person.musicArtist",
-                    art_id=first_art[0],
-                    art_mime=first_art[1],
+                    art_id=artist_art[0],
+                    art_mime=artist_art[1],
                     artist=artist_name,
                     subtitle=f"{len(by_alb)} album(s) • {len(tracks)} track(s)",
                 )
                 if len(by_alb) > 1:
-                    for alb_name in sorted(by_alb.keys(), key=lambda s: s.lower()):
+                    for alb_low_sub in sorted(by_alb.keys()):
+                        alb_name_sub = album_display_name.get(alb_low_sub) or by_alb[alb_low_sub][0].album or "Unknown Album"
                         atracks = sorted(
-                            by_alb[alb_name],
+                            by_alb[alb_low_sub],
                             key=lambda x: (x.disc_num or 999, x.track_num or 9999, x.title.lower()),
                         )
-                        sub_cid = _short_id("maa", f"{artist_name.lower()}::{alb_name.lower()}")
-                        sub_art = next(((t.art_id, t.art_mime) for t in atracks if t.art_id), first_art)
+                        sub_cid = _short_id("maa", f"{art_low}::{alb_low_sub}")
+                        # Use ONLY this specific album's resolved cover — never borrow another album's cover!
+                        sub_art = album_cover_map.get(alb_low_sub, ("", ""))
                         sub_node = ContainerNode(
                             container_id=sub_cid,
                             parent_id=cid,
-                            title=alb_name,
+                            title=alb_name_sub,
                             upnp_class="object.container.album.musicAlbum",
                             art_id=sub_art[0],
                             art_mime=sub_art[1],
