@@ -92,6 +92,14 @@ from .playlists import (
     update_playlist,
 )
 from .power import normalize_mac, scan_arp_neighbors, schedule_local_power_action, send_wol
+from .casting import (
+    cast_manager,
+    find_sibling_subtitles,
+    host_bluetooth_action,
+    list_host_bluetooth_and_audio,
+    srt_to_vtt,
+)
+from .projects import project_manager
 from .readers import get_comic_info, get_comic_page_response, read_epub_book, read_office_document
 from .runner import list_installed_apps, open_file_with_app, open_terminal_at_folder, run_script, run_shell_command
 from .setup_hub import (
@@ -123,6 +131,7 @@ async def lifespan(_: FastAPI):
     upnp_server.start()
     dlna_service.start()
     yield
+    project_manager.stop_all()
     dlna_service.stop()
     upnp_server.stop()
     discovery_service.stop()
@@ -908,6 +917,365 @@ def api_open_with(payload: OpenWithRequest) -> dict[str, Any]:
         app_id=payload.app_id,
         custom_path=payload.custom_path,
     )
+
+
+# -------------------- PC Projects Hub (Python & Node.js Runner) --------------------
+
+class ProjectRootRequest(BaseModel):
+    path: str
+
+
+class ProjectSaveRequest(BaseModel):
+    id: str = ""
+    name: str = ""
+    path: str
+    kind: str = ""
+    command: str = ""
+    install_command: str = ""
+    port: int = 0
+    url_path: str = "/"
+    auto_host_bind: bool = True
+    env: dict[str, str] = {}
+    notes: str = ""
+    manual: bool = True
+
+
+class ProjectPinActionRequest(BaseModel):
+    pin: str
+    command: str = ""
+    port: int = 0
+
+
+class ProjectCloneRequest(BaseModel):
+    repo_url: str
+    target_root: str = ""
+    pin: str
+
+
+def _request_host_ip(request: Request) -> str:
+    host = (request.headers.get("host") or "").split(":", 1)[0].strip()
+    if host and host not in ("localhost", "127.0.0.1", "0.0.0.0"):
+        return host
+    return str(state_manager.get("ip") or "127.0.0.1")
+
+
+@app.get("/api/projects")
+def api_projects_list(request: Request) -> dict[str, Any]:
+    return project_manager.list_projects(request_host=_request_host_ip(request))
+
+
+@app.post("/api/projects/roots")
+def api_projects_add_root(payload: ProjectRootRequest) -> dict[str, Any]:
+    p = Path(payload.path.strip()).expanduser()
+    if not p.is_dir():
+        raise HTTPException(status_code=400, detail=f"Folder does not exist on this PC: {p}")
+    saved = state_manager.add_project_root(str(p))
+    return {"status": "added", "root": saved, "roots": state_manager.list_project_roots()}
+
+
+@app.delete("/api/projects/roots")
+def api_projects_remove_root(path: str = Query(...)) -> dict[str, Any]:
+    ok = state_manager.remove_project_root(path)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Project root folder not found")
+    return {"deleted": True, "roots": state_manager.list_project_roots()}
+
+
+@app.post("/api/projects/save")
+def api_projects_save(payload: ProjectSaveRequest) -> dict[str, Any]:
+    p = Path(payload.path.strip()).expanduser()
+    if not p.is_dir():
+        raise HTTPException(status_code=400, detail=f"Project folder does not exist: {p}")
+    rec = state_manager.upsert_project(payload.model_dump())
+    return {"status": "saved", "project": rec}
+
+
+@app.delete("/api/projects/{project_id}")
+def api_projects_delete(project_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_project(project_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Saved project config not found")
+    return {"deleted": True}
+
+
+@app.post("/api/projects/{project_id}/start")
+def api_projects_start(project_id: str, payload: ProjectPinActionRequest, request: Request) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.start_project(
+        project_id,
+        command_override=payload.command,
+        port_override=payload.port,
+        request_host=_request_host_ip(request),
+    )
+
+
+@app.post("/api/projects/{project_id}/stop")
+def api_projects_stop(project_id: str, payload: ProjectPinActionRequest, request: Request) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.stop_project(project_id, request_host=_request_host_ip(request))
+
+
+@app.post("/api/projects/{project_id}/restart")
+def api_projects_restart(project_id: str, payload: ProjectPinActionRequest, request: Request) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.restart_project(project_id, request_host=_request_host_ip(request))
+
+
+@app.get("/api/projects/{project_id}/logs")
+def api_projects_logs(project_id: str, request: Request, tail: int = Query(400, ge=20, le=1500)) -> dict[str, Any]:
+    return project_manager.get_logs(project_id, tail=tail, request_host=_request_host_ip(request))
+
+
+@app.post("/api/projects/{project_id}/logs/clear")
+def api_projects_logs_clear(project_id: str, payload: ProjectPinActionRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.clear_logs(project_id)
+
+
+@app.post("/api/projects/{project_id}/git-pull")
+def api_projects_git_pull(project_id: str, payload: ProjectPinActionRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.git_pull(project_id)
+
+
+@app.post("/api/projects/{project_id}/install")
+def api_projects_install(project_id: str, payload: ProjectPinActionRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.install_dependencies(project_id, command_override=payload.command)
+
+
+@app.post("/api/projects/clone")
+def api_projects_clone(payload: ProjectCloneRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return project_manager.clone_repository(payload.repo_url, payload.target_root)
+
+
+@app.api_route("/api/projects/{project_id}/proxy", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+@app.api_route("/api/projects/{project_id}/proxy/{subpath:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
+async def api_projects_reverse_proxy(project_id: str, request: Request, subpath: str = ""):
+    """
+    Built-in zero-firewall HTTP reverse proxy to a locally running project on this PC.
+    Allows Android/iPad/any device to view projects via HomeLAN's single port even when
+    individual project ports are blocked by Windows Firewall.
+    """
+    port = project_manager.get_active_port(project_id)
+    if not port:
+        raise HTTPException(status_code=400, detail="No active listening port detected for this project. Start it or configure a Port.")
+
+    target_url = f"http://127.0.0.1:{port}/{subpath}"
+    skip_req_hdrs = {"host", "connection", "keep-alive", "transfer-encoding", "accept-encoding"}
+    fwd_headers = {k: v for k, v in request.headers.items() if k.lower() not in skip_req_hdrs}
+    body = await request.body() if request.method not in ("GET", "HEAD") else None
+
+    try:
+        async with httpx.AsyncClient(timeout=60.0, follow_redirects=False) as client:
+            upstream = await client.request(
+                request.method,
+                target_url,
+                params=request.query_params,
+                headers=fwd_headers,
+                content=body,
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(status_code=502, detail=f"Project on port {port} is not responding yet: {exc}") from exc
+
+    skip_resp_hdrs = {"connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length"}
+    resp_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in skip_resp_hdrs}
+    # Rewrite root-relative redirects so they stay inside the proxy prefix
+    if "location" in resp_headers and resp_headers["location"].startswith("/"):
+        resp_headers["location"] = f"/api/projects/{project_id}/proxy{resp_headers['location']}"
+    ct = upstream.headers.get("content-type", "text/html; charset=utf-8")
+    return Response(content=upstream.content, status_code=upstream.status_code, headers=resp_headers, media_type=ct)
+
+
+# -------------------- UPnP/DLNA TV Casting, Bluetooth & Video Subtitles --------------------
+
+class ManualCastRendererRequest(BaseModel):
+    name: str = ""
+    location: str
+
+
+class CastPlayRequest(BaseModel):
+    device_id: str
+    media_url: str = ""
+    root_id: str = ""
+    rel_path: str = ""
+    dlna_item_id: str = ""
+    title: str = ""
+    mime: str = ""
+    category: str = "video"
+    artist: str = ""
+    album: str = ""
+    art_url: str = ""
+
+
+class CastControlRequest(BaseModel):
+    device_id: str
+    action: str  # play | pause | stop | seek | volume | mute
+    value: Any = None
+
+
+class BluetoothActionRequest(BaseModel):
+    action: str  # connect | disconnect | set_audio_output | open_settings
+    device_id: str
+    pin: str
+
+
+@app.get("/api/cast/devices")
+def api_cast_devices(rescan: bool = Query(False)) -> dict[str, Any]:
+    devices = cast_manager.discover(rescan=rescan)
+    return {
+        "devices": devices,
+        "count": len(devices),
+        "lan_ip": state_manager.get("ip", "127.0.0.1"),
+        "port": int(state_manager.get("port", 8095)),
+    }
+
+
+@app.post("/api/cast/devices/manual")
+def api_cast_add_manual(payload: ManualCastRendererRequest) -> dict[str, Any]:
+    dev = cast_manager.add_manual_renderer(payload.name, payload.location)
+    return {"status": "added", "device": dev}
+
+
+@app.delete("/api/cast/devices/manual/{renderer_id}")
+def api_cast_remove_manual(renderer_id: str) -> dict[str, Any]:
+    ok = state_manager.remove_cast_renderer(renderer_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Manual cast renderer not found")
+    return {"deleted": True}
+
+
+@app.post("/api/cast/play")
+def api_cast_play(payload: CastPlayRequest) -> dict[str, Any]:
+    media_url = payload.media_url.strip()
+    title = payload.title.strip()
+    mime = payload.mime.strip()
+    category = payload.category.strip() or "video"
+    artist = payload.artist.strip()
+    album = payload.album.strip()
+    art_url = payload.art_url.strip()
+
+    lan_ip = state_manager.get("ip", "127.0.0.1")
+    port = int(state_manager.get("port", 8095))
+    lan_base = f"http://{lan_ip}:{port}"
+
+    if payload.dlna_item_id:
+        item = dlna_service.index.get_item(payload.dlna_item_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="DLNA media item not found")
+        media_url = dlna_service.stream_url(item, lan_base)
+        title = title or item.title or item.name
+        mime = mime or item.mime
+        category = item.category
+        artist = artist or item.artist
+        album = album or item.album
+        if not art_url and item.art_id:
+            art_url = dlna_service.art_url(item.art_id, item.art_mime, lan_base)
+    elif payload.root_id and payload.rel_path and not media_url:
+        from urllib.parse import urlencode
+        q = urlencode({"root_id": payload.root_id, "rel_path": payload.rel_path})
+        media_url = f"{lan_base}/api/files/stream?{q}"
+        if not title:
+            title = Path(payload.rel_path).stem
+        if not mime:
+            from .files import classify_file
+            cat, m = classify_file(Path(payload.rel_path).name, False)
+            mime = m
+            if cat in ("audio", "video", "image"):
+                category = cat
+
+    return cast_manager.cast_media(
+        device_id=payload.device_id,
+        media_url=media_url,
+        title=title,
+        mime=mime,
+        category=category,
+        artist=artist,
+        album=album,
+        art_url=art_url,
+    )
+
+
+@app.post("/api/cast/control")
+def api_cast_control(payload: CastControlRequest) -> dict[str, Any]:
+    return cast_manager.control(payload.device_id, payload.action, payload.value)
+
+
+@app.get("/api/cast/status")
+def api_cast_status(device_id: str = Query("")) -> dict[str, Any]:
+    return cast_manager.get_status(device_id=device_id)
+
+
+@app.get("/api/bluetooth/devices")
+def api_bluetooth_devices() -> dict[str, Any]:
+    return list_host_bluetooth_and_audio()
+
+
+@app.post("/api/bluetooth/action")
+def api_bluetooth_action(payload: BluetoothActionRequest) -> dict[str, Any]:
+    if not state_manager.verify_pin(payload.pin):
+        raise HTTPException(status_code=403, detail="Incorrect Security PIN (default is 1234)")
+    return host_bluetooth_action(payload.action, payload.device_id)
+
+
+def _resolve_video_path(root_id: str, rel_path: str, dlna_item_id: str) -> Path | None:
+    if dlna_item_id:
+        item = dlna_service.index.get_item(dlna_item_id)
+        return item.path if item and item.path.is_file() else None
+    if root_id and rel_path and not is_android_root(root_id) and not is_cloud_root(root_id):
+        try:
+            _, target = safe_resolve(root_id, rel_path)
+            return target if target.is_file() else None
+        except HTTPException:
+            return None
+    return None
+
+
+@app.get("/api/media/subtitles")
+def api_media_subtitles(
+    root_id: str = Query(""),
+    rel_path: str = Query(""),
+    dlna_item_id: str = Query(""),
+) -> dict[str, Any]:
+    vpath = _resolve_video_path(root_id, rel_path, dlna_item_id)
+    if not vpath:
+        return {"subtitles": []}
+    subs = find_sibling_subtitles(vpath)
+    out = []
+    for s in subs:
+        out.append({
+            "name": s["name"],
+            "label": s["label"],
+            "ext": s["ext"],
+        })
+    return {"subtitles": out}
+
+
+@app.get("/api/media/subtitle.vtt")
+def api_media_subtitle_vtt(
+    sub_name: str = Query(...),
+    root_id: str = Query(""),
+    rel_path: str = Query(""),
+    dlna_item_id: str = Query(""),
+):
+    vpath = _resolve_video_path(root_id, rel_path, dlna_item_id)
+    if not vpath:
+        raise HTTPException(status_code=404, detail="Video not found")
+    safe_sub = Path(sub_name).name
+    sub_path = vpath.parent / safe_sub
+    if not sub_path.is_file() or sub_path.suffix.lower() not in (".srt", ".vtt"):
+        raise HTTPException(status_code=404, detail="Subtitle file not found")
+    raw = sub_path.read_text(encoding="utf-8", errors="replace")
+    vtt = raw if sub_path.suffix.lower() == ".vtt" else srt_to_vtt(raw)
+    return Response(content=vtt, media_type="text/vtt; charset=utf-8")
 
 
 # -------------------- Comic, E-Book & Office Inline Readers --------------------

@@ -22,7 +22,7 @@ from .cloud import (
 )
 from .drives import safe_resolve
 
-RUNNABLE_EXTS = {".py", ".bat", ".cmd", ".ps1", ".sh"}
+RUNNABLE_EXTS = {".py", ".js", ".mjs", ".cjs", ".bat", ".cmd", ".ps1", ".sh"}
 
 
 def _pick_python(interpreter: str = "system") -> str:
@@ -49,6 +49,12 @@ def _build_command(script_path: Path, extra_args: list[str], interpreter: str = 
 
     if ext == ".py":
         return [_pick_python(interpreter), str(script_path)] + extra_args
+
+    if ext in (".js", ".mjs", ".cjs"):
+        node = shutil.which("node")
+        if not node:
+            raise HTTPException(status_code=400, detail="Node.js ('node') is not installed or not in PATH on this machine")
+        return [node, str(script_path)] + extra_args
 
     if ext in (".bat", ".cmd"):
         if sys_os != "Windows":

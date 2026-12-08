@@ -90,6 +90,18 @@
     sleepEndOfTrack: false,
     audioVolume: Number(localStorage.getItem("hl_audio_vol") ?? "100"),
     audioMuted: false,
+    audioSinkId: localStorage.getItem("hl_audio_sink") || "",
+    projects: [],
+    projectRoots: [],
+    projectSuggestedRoots: [],
+    projectCaps: null,
+    projectFilter: "all",
+    projectSearch: "",
+    projectLogTimer: null,
+    castDevices: [],
+    castSession: null,
+    castPollTimer: null,
+    castSeeking: false,
   };
 
   // ==================== Helpers ====================
@@ -514,6 +526,7 @@
         state.activeNodeId = nid;
         renderSidebarNodes();
         await loadDrives(false);
+        if (state.view === "projects") loadProjectsView();
         setMobileSidebar(false);
       });
     });
@@ -1008,10 +1021,14 @@
     $("#btnPreviewOpenWith")?.classList.remove("hidden");
     $("#btnPreviewSaveText").classList.add("hidden");
     const lowName = (item.name || "").toLowerCase();
-    const isRunnable = !item.stream_url && [".py", ".bat", ".cmd", ".ps1", ".sh"].some((ext) => lowName.endsWith(ext));
+    const isRunnable = !item.stream_url && [".py", ".js", ".mjs", ".cjs", ".bat", ".cmd", ".ps1", ".sh"].some((ext) => lowName.endsWith(ext));
     const runBtn = $("#btnPreviewRunPy");
     runBtn.classList.toggle("hidden", !isRunnable);
-    runBtn.textContent = lowName.endsWith(".py") ? "▶ Run Python" : "▶ Run Script";
+    runBtn.textContent = lowName.endsWith(".py")
+      ? "▶ Run Python"
+      : [".js", ".mjs", ".cjs"].some((e) => lowName.endsWith(e))
+        ? "▶ Run Node.js"
+        : "▶ Run Script";
     state.runPyTarget = isRunnable ? { root_id: state.activeRootId, rel_path: item.rel_path, name: item.name } : null;
 
     const hasGallery = galleryList.length > 1 && state.previewIndex >= 0;
@@ -1025,11 +1042,7 @@
     } else if (item.category === "video") {
       const bgAudio = $("#globalAudio");
       if (bgAudio && !bgAudio.paused) bgAudio.pause();
-      body.innerHTML = `
-        <video controls autoplay playsinline src="${esc(url)}"></video>
-        <div class="muted" style="margin-top:10px;">
-          Streaming via HTTP Byte-Range • <a href="${esc(url)}" target="_blank">Open raw stream (VLC / Infuse)</a>
-        </div>`;
+      renderCinemaVideoPlayer(body, item, url);
     } else if (item.category === "audio") {
       // Build full audio track playlist from current gallery/folder so Prev & Next always work
       const audioOnly = (galleryList.length ? galleryList : state.items).filter(
@@ -1885,6 +1898,8 @@
           <button type="button" id="btnMp3AddPl" class="btn btn-ghost btn-sm">➕ Playlist</button>
           <button type="button" id="btnMp3Loop" class="btn btn-ghost btn-sm">🔁 Auto-Next</button>
           <button type="button" id="btnMp3EqToggle" class="btn btn-ghost btn-sm">🎚 EQ</button>
+          <button type="button" id="btnMp3Cast" class="btn btn-accent btn-sm" title="Cast this track to a Smart TV / DLNA Speaker">📺 Cast</button>
+          <button type="button" id="btnMp3Output" class="btn btn-ghost btn-sm" title="Switch Bluetooth / Audio Output Device">🎧 Output</button>
           <select id="mp3SleepSelect" class="select-ctrl" style="padding:4px 8px;font-size:0.78rem;" title="Sleep Timer">
             <option value="off" ${!state.sleepTimerEnd && !state.sleepEndOfTrack ? "selected" : ""}>⏱ Sleep: Off</option>
             <option value="eot" ${state.sleepEndOfTrack ? "selected" : ""}>⏱ End of Track</option>
@@ -1972,6 +1987,13 @@
     $("#btnQueueSavePl")?.addEventListener("click", () => {
       if (!state.audioQueue.length) return;
       openAddToPlaylistModal(state.audioQueue, "Now Playing Queue", state.audioRootId);
+    });
+    $("#btnMp3Cast")?.addEventListener("click", () => {
+      const t = currentAudioTrack();
+      if (t) openCastAndBluetoothModal(buildCastPayloadForItem(t, state.audioRootId), $("#globalAudio"));
+    });
+    $("#btnMp3Output")?.addEventListener("click", () => {
+      selectBrowserAudioOutput($("#globalAudio"));
     });
     $("#btnAudioMinimize").addEventListener("click", () => {
       state.audioMinimizing = true;
@@ -2069,6 +2091,10 @@
     const m = $("#" + id);
     if (!m) return;
     m.classList.add("hidden");
+    if (id === "dialogModal" && state.projectLogTimer) {
+      clearInterval(state.projectLogTimer);
+      state.projectLogTimer = null;
+    }
     if (id === "previewModal") {
       if (state.audioModalOpen && !state.audioMinimizing) {
         audioStop(true);
@@ -4153,6 +4179,7 @@
 
   // ==================== Media Hub, Music Playlists, DLNA Server & Consolidator ====================
   const MEDIA_MODE_ROOTS = {
+    videos: "videos:all",
     folders: "lib",
     albums: "music:albums",
     artists: "music:artists",
@@ -4436,10 +4463,14 @@
         if (m.artist && m.artist !== "Unknown Artist") subParts.push(m.artist);
         if (m.album) subParts.push(m.album);
         if (!subParts.length) subParts.push(formatBytes(m.size));
+        const castBtn = (m.category === "video" || m.category === "audio" || m.category === "image")
+          ? `<button type="button" class="media-cast-mini" data-cast-midx="${idx}" title="Cast to Smart TV">📺 Cast</button>`
+          : "";
         return `
           <div class="media-card" data-midx="${idx}">
             <div class="media-poster">
               ${poster}
+              ${castBtn}
               <span class="media-tag">${esc((m.ext || "").replace(".", "") || m.category)}</span>
             </div>
             <div class="media-info">
@@ -4454,6 +4485,14 @@
 
     grid.querySelectorAll(".media-card[data-cid]").forEach((card) => {
       card.addEventListener("click", () => loadMediaLibraryBrowse(card.dataset.cid));
+    });
+    grid.querySelectorAll("[data-cast-midx]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const idx = Number(btn.dataset.castMidx);
+        const item = state.mediaItems[idx];
+        if (item) openCastAndBluetoothModal(buildCastPayloadForItem(item, state.activeRootId), null);
+      });
     });
     grid.querySelectorAll(".media-card[data-midx]").forEach((card) => {
       card.addEventListener("click", () => {
@@ -6715,6 +6754,1096 @@
     }
   }
 
+  // ==================== PC Projects Hub (Python & Node.js Runner) ====================
+  function getProjectPin() {
+    const inp = ($("#projPinInput")?.value || "").trim();
+    const pin = inp || sessionStorage.getItem("hl_pin") || "";
+    if (!pin) {
+      toast("Enter your Security PIN (default: 1234) in the Projects bar to run PC actions.", "error");
+      $("#projPinInput")?.focus();
+      return "";
+    }
+    sessionStorage.setItem("hl_pin", pin);
+    return pin;
+  }
+
+  function formatUptime(sec) {
+    const s = Math.max(0, Number(sec || 0));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m ${s % 60}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function updateRunningProjectsBadge(count) {
+    const badge = $("#navProjectsBadge");
+    if (!badge) return;
+    if (count > 0) {
+      badge.textContent = String(count);
+      badge.classList.remove("hidden");
+    } else {
+      badge.classList.add("hidden");
+    }
+  }
+
+  async function loadProjectsView() {
+    const grid = $("#projectsGrid");
+    const pinIn = $("#projPinInput");
+    if (pinIn && !pinIn.value) {
+      const saved = sessionStorage.getItem("hl_pin") || "";
+      if (saved) pinIn.value = saved;
+    }
+    if (grid && !state.projects.length) {
+      grid.innerHTML = `<div class="empty-state">Scanning Python &amp; Node.js projects on this PC…</div>`;
+    }
+    try {
+      const data = await apiFetch("/projects");
+      state.projects = data.projects || [];
+      state.projectRoots = data.roots || [];
+      state.projectSuggestedRoots = data.suggested_roots || [];
+      state.projectCaps = data.capabilities || {};
+      updateRunningProjectsBadge(Number(data.running_count || 0));
+      renderProjectsHeader();
+      renderProjectsGrid();
+    } catch (err) {
+      if (grid) {
+        grid.innerHTML = `<div class="empty-state">⚠️ Could not load Projects Hub: ${esc(err.message)}</div>`;
+      }
+    }
+  }
+
+  function renderProjectsHeader() {
+    const caps = state.projectCaps || {};
+    const badgesEl = $("#projRuntimeBadges");
+    if (badgesEl) {
+      const chips = [];
+      chips.push(`<span class="badge ${caps.has_python ? "badge-online" : ""}">🐍 Python ${caps.has_python ? "Ready" : "Not Found"}</span>`);
+      chips.push(`<span class="badge ${caps.has_node ? "badge-online" : ""}">⬢ Node.js ${caps.has_node ? "Ready" : "Not Found"}</span>`);
+      chips.push(`<span class="badge ${caps.has_git ? "badge-online" : ""}">Git ${caps.has_git ? "Ready" : "Not Found"}</span>`);
+      if (caps.lan_ip) chips.push(`<span class="badge">LAN: ${esc(caps.lan_ip)}</span>`);
+      if (caps.tailscale_ip) chips.push(`<span class="badge badge-online">Tailscale: ${esc(caps.tailscale_ip)}</span>`);
+      const runningCount = state.projects.filter((p) => p.status === "running").length;
+      if (runningCount) chips.push(`<span class="badge badge-online">● ${runningCount} Running</span>`);
+      badgesEl.innerHTML = chips.join("");
+    }
+
+    const rootsEl = $("#projRootsChips");
+    if (rootsEl) {
+      if (!state.projectRoots.length) {
+        rootsEl.innerHTML = `<span class="muted" style="font-size:0.8rem;">No folders added yet — click a suggested folder below or <strong>+ Scan Folder</strong>.</span>`;
+      } else {
+        rootsEl.innerHTML = state.projectRoots
+          .map(
+            (r) => `
+            <span class="proj-root-chip">
+              <span>📁 ${esc(r)}</span>
+              <button type="button" class="proj-root-rm" data-rm-proot="${esc(r)}" title="Remove folder from scan">✕</button>
+            </span>`
+          )
+          .join("");
+        rootsEl.querySelectorAll("[data-rm-proot]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch(`/projects/roots?path=${encodeURIComponent(btn.dataset.rmProot)}`, { method: "DELETE" });
+              toast("Removed project folder", "info");
+              await loadProjectsView();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          });
+        });
+      }
+    }
+
+    const sugRow = $("#projSuggestedRootsRow");
+    const sugEl = $("#projSuggestedRootsChips");
+    if (sugRow && sugEl) {
+      if (!state.projectSuggestedRoots.length) {
+        sugRow.classList.add("hidden");
+      } else {
+        sugRow.classList.remove("hidden");
+        sugEl.innerHTML = state.projectSuggestedRoots
+          .map((r) => `<button type="button" class="proj-root-chip suggested" data-add-proot="${esc(r)}">+ ${esc(r)}</button>`)
+          .join("");
+        sugEl.querySelectorAll("[data-add-proot]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch("/projects/roots", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ path: btn.dataset.addProot }),
+              });
+              toast(`Added ${btn.dataset.addProot}`, "success");
+              await loadProjectsView();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          });
+        });
+      }
+    }
+  }
+
+  function renderProjectsGrid() {
+    const grid = $("#projectsGrid");
+    if (!grid) return;
+
+    const q = (state.projectSearch || "").trim().toLowerCase();
+    const flt = state.projectFilter || "all";
+
+    const list = state.projects.filter((p) => {
+      if (flt === "running" && p.status !== "running") return false;
+      if (flt === "python" && !p.has_python) return false;
+      if (flt === "node" && !p.has_node) return false;
+      if (flt === "git" && !p.is_git) return false;
+      if (q) {
+        const hay = `${p.name} ${p.path} ${p.git_branch || ""} ${(p.frameworks || []).join(" ")} ${p.command || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!list.length) {
+      grid.innerHTML = state.projects.length
+        ? `<div class="empty-state">No projects matched your current filter.</div>`
+        : `<div class="empty-state">Add your PC's projects folder (e.g., <code>C:\\Projects</code> or <code>~/projects</code>) above, or click <strong>⬇ Clone Git Repo</strong> to pull a repo directly onto this PC.</div>`;
+      return;
+    }
+
+    const connHost = window.location.hostname;
+    const isPeer = state.activeNodeId && state.activeNodeId !== "local";
+
+    grid.innerHTML = list
+      .map((p) => {
+        const running = p.status === "running";
+        const isErr = p.status === "error";
+        const port = p.active_port || p.port || 0;
+        const statusLabel = running
+          ? `● Running${port ? ` :${port}` : ""} (${formatUptime(p.uptime_sec)})`
+          : isErr
+            ? `✕ Exited (${p.returncode ?? "?"})`
+            : p.status === "exited"
+              ? "Stopped (0)"
+              : "Stopped";
+
+        const badges = [];
+        if (p.has_python) badges.push(`<span class="badge">🐍 Python</span>`);
+        if (p.has_node) badges.push(`<span class="badge">⬢ Node.js</span>`);
+        (p.frameworks || []).forEach((fw) => {
+          if (fw && fw !== "Python" && fw !== "Node.js") badges.push(`<span class="badge">${esc(fw)}</span>`);
+        });
+        if (p.is_git) badges.push(`<span class="badge">⎇ ${esc(p.git_branch || "git")}</span>`);
+
+        const urlPath = (p.url_path || "/").startsWith("/") ? p.url_path || "/" : `/${p.url_path}`;
+        const directUrl = port
+          ? (isPeer ? (p.open_url || `http://${state.projectCaps?.lan_ip || connHost}:${port}${urlPath}`) : `http://${connHost}:${port}${urlPath}`)
+          : "";
+        const proxyHref = port ? `${apiBase()}/projects/${encodeURIComponent(p.id)}/proxy${urlPath}` : "";
+
+        return `
+          <div class="proj-card ${running ? "is-running" : ""}" data-proj-id="${esc(p.id)}">
+            <div class="proj-card-head">
+              <div style="min-width:0;">
+                <div class="proj-card-title">${esc(p.name)}</div>
+                <div class="proj-card-path" title="${esc(p.path)}">${esc(p.path)}</div>
+              </div>
+              <span class="proj-status-pill ${running ? "running" : isErr ? "error" : ""}">${esc(statusLabel)}</span>
+            </div>
+
+            <div class="proj-badges-group">${badges.join("")}</div>
+
+            <div class="proj-cmd-box" title="${esc(p.command || "Not configured")}">${esc(p.command || "(Click ⚙ Configure to set start command)")}</div>
+
+            <div class="proj-card-actions">
+              ${running
+                ? `<button type="button" class="btn btn-danger btn-sm" data-proj-stop="${esc(p.id)}">⏹ Stop</button>
+                   <button type="button" class="btn btn-ghost btn-sm" data-proj-restart="${esc(p.id)}">↻ Restart</button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-proj-start="${esc(p.id)}">▶ Start</button>`}
+              ${running && directUrl
+                ? `<a class="btn btn-accent btn-sm" href="${esc(directUrl)}" target="_blank" rel="noopener" title="Open directly on port ${port}">↗ Open :${port}</a>
+                   <a class="btn btn-ghost btn-sm" href="${esc(proxyHref)}" target="_blank" rel="noopener" title="Open via HomeLAN Reverse Proxy (bypasses PC firewall)">🔀 Proxy</a>`
+                : ""}
+              <button type="button" class="btn btn-ghost btn-sm" data-proj-logs="${esc(p.id)}">📄 Logs</button>
+              ${p.is_git ? `<button type="button" class="btn btn-ghost btn-sm" data-proj-pull="${esc(p.id)}">⬇ Pull</button>` : ""}
+              <button type="button" class="btn btn-ghost btn-sm" data-proj-cfg="${esc(p.id)}">⚙ Config</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    grid.querySelectorAll("[data-proj-start]").forEach((btn) => {
+      btn.addEventListener("click", () => projectLifecycleAction(btn.dataset.projStart, "start", btn));
+    });
+    grid.querySelectorAll("[data-proj-stop]").forEach((btn) => {
+      btn.addEventListener("click", () => projectLifecycleAction(btn.dataset.projStop, "stop", btn));
+    });
+    grid.querySelectorAll("[data-proj-restart]").forEach((btn) => {
+      btn.addEventListener("click", () => projectLifecycleAction(btn.dataset.projRestart, "restart", btn));
+    });
+    grid.querySelectorAll("[data-proj-logs]").forEach((btn) => {
+      btn.addEventListener("click", () => openProjectLogsModal(btn.dataset.projLogs));
+    });
+    grid.querySelectorAll("[data-proj-pull]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pin = getProjectPin();
+        if (!pin) return;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Pulling…";
+        try {
+          const res = await apiFetch(`/projects/${encodeURIComponent(btn.dataset.projPull)}/git-pull`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin }),
+          });
+          toast(res.output?.split("\n")[0] || "git pull complete", "success");
+          await loadProjectsView();
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+    });
+    grid.querySelectorAll("[data-proj-cfg]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const proj = state.projects.find((x) => x.id === btn.dataset.projCfg);
+        if (proj) openProjectConfigModal(proj);
+      });
+    });
+  }
+
+  async function projectLifecycleAction(projectId, action, btnEl = null) {
+    const pin = getProjectPin();
+    if (!pin) return;
+    const orig = btnEl ? btnEl.textContent : "";
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = action === "start" ? "Starting…" : action === "stop" ? "Stopping…" : "Restarting…";
+    }
+    try {
+      const res = await apiFetch(`/projects/${encodeURIComponent(projectId)}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin }),
+      });
+      toast(action === "start" ? `Started ${res.project?.name || "project"}` : action === "stop" ? "Project stopped" : "Project restarted", "success");
+      await loadProjectsView();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = orig;
+      }
+    }
+  }
+
+  function openProjectLogsModal(projectId) {
+    const proj = state.projects.find((x) => x.id === projectId);
+    const title = proj ? `Logs — ${proj.name}` : "Project Logs";
+    openDialog(
+      title,
+      `
+      <div class="form-stack">
+        <div class="proj-caps-row">
+          <span id="projLogStatusPill" class="proj-status-pill">Loading…</span>
+          <div class="action-group">
+            <a id="projLogOpenDirect" class="btn btn-accent btn-sm hidden" target="_blank" rel="noopener">↗ Open</a>
+            <a id="projLogOpenProxy" class="btn btn-ghost btn-sm hidden" target="_blank" rel="noopener">🔀 Proxy</a>
+            <button type="button" id="btnProjLogRestart" class="btn btn-ghost btn-sm">↻ Restart</button>
+            <button type="button" id="btnProjLogStop" class="btn btn-danger btn-sm">⏹ Stop</button>
+            <button type="button" id="btnProjLogClear" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+        </div>
+        <pre id="projLogOutput" class="proj-log-pre">Loading logs…</pre>
+      </div>`
+    );
+
+    const refreshLogs = async () => {
+      try {
+        const data = await apiFetch(`/projects/${encodeURIComponent(projectId)}/logs?tail=500`);
+        const p = data.project || {};
+        const pre = $("#projLogOutput");
+        if (pre) {
+          const nearBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 60;
+          pre.textContent = data.text || "(No output yet)";
+          if (nearBottom) pre.scrollTop = pre.scrollHeight;
+        }
+        const pill = $("#projLogStatusPill");
+        if (pill) {
+          const running = p.status === "running";
+          const port = p.active_port || p.port || 0;
+          pill.className = `proj-status-pill ${running ? "running" : p.status === "error" ? "error" : ""}`;
+          pill.textContent = running ? `● Running${port ? ` :${port}` : ""} (PID ${p.pid || "?"})` : `Status: ${p.status || "stopped"}`;
+          const openA = $("#projLogOpenDirect");
+          const proxyA = $("#projLogOpenProxy");
+          if (openA && proxyA) {
+            if (running && port) {
+              const urlPath = (p.url_path || "/").startsWith("/") ? p.url_path || "/" : `/${p.url_path}`;
+              openA.href = `http://${window.location.hostname}:${port}${urlPath}`;
+              openA.textContent = `↗ Open :${port}`;
+              openA.classList.remove("hidden");
+              proxyA.href = `${apiBase()}/projects/${encodeURIComponent(projectId)}/proxy${urlPath}`;
+              proxyA.classList.remove("hidden");
+            } else {
+              openA.classList.add("hidden");
+              proxyA.classList.add("hidden");
+            }
+          }
+        }
+      } catch (err) {
+        const pre = $("#projLogOutput");
+        if (pre) pre.textContent = `Error loading logs: ${err.message}`;
+      }
+    };
+
+    $("#btnProjLogStop")?.addEventListener("click", async () => {
+      await projectLifecycleAction(projectId, "stop");
+      refreshLogs();
+    });
+    $("#btnProjLogRestart")?.addEventListener("click", async () => {
+      await projectLifecycleAction(projectId, "restart");
+      refreshLogs();
+    });
+    $("#btnProjLogClear")?.addEventListener("click", async () => {
+      const pin = getProjectPin();
+      if (!pin) return;
+      try {
+        await apiFetch(`/projects/${encodeURIComponent(projectId)}/logs/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin }),
+        });
+        refreshLogs();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    refreshLogs();
+    if (state.projectLogTimer) clearInterval(state.projectLogTimer);
+    state.projectLogTimer = setInterval(refreshLogs, 1800);
+  }
+
+  function openProjectConfigModal(proj = null) {
+    const isNew = !proj;
+    const suggested = proj?.suggested_commands || [];
+    const envLines = Object.entries(proj?.env || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    openDialog(
+      isNew ? "Add Custom Project" : `Configure — ${proj.name}`,
+      `
+      <form id="formProjConfig" class="form-stack">
+        <label>Project Name
+          <input id="cfgProjName" type="text" value="${esc(proj?.name || "")}" placeholder="e.g., NSE-Scanner-Hub" required />
+        </label>
+        <label>Folder Path on PC
+          <input id="cfgProjPath" type="text" value="${esc(proj?.path || "")}" placeholder="e.g., C:\\Projects\\my-app or /home/user/projects/my-app" required />
+        </label>
+        <label>Start Command (Python / Node.js)
+          <input id="cfgProjCmd" type="text" value="${esc(proj?.command || "")}" placeholder="e.g., uvicorn main:app --host 0.0.0.0 --port 8000  or  npm run dev -- --host" />
+        </label>
+        ${suggested.length ? `
+          <div>
+            <div class="muted" style="font-size:0.76rem;">Quick-pick detected command:</div>
+            <div class="proj-quick-chips">
+              ${suggested.map((s) => `<button type="button" class="proj-quick-chip" data-pick-cmd="${esc(s.command)}">${esc(s.label)}</button>`).join("")}
+            </div>
+          </div>` : ""}
+        <div class="form-row">
+          <label>Port (optional, auto-detected)
+            <input id="cfgProjPort" type="number" min="0" max="65535" value="${esc(proj?.port || "")}" placeholder="8000 or 5173" />
+          </label>
+          <label>URL Path
+            <input id="cfgProjUrlPath" type="text" value="${esc(proj?.url_path || "/")}" placeholder="/" />
+          </label>
+        </div>
+        <label>Dependency Install Command (optional)
+          <input id="cfgProjInstall" type="text" value="${esc(proj?.install_command || "")}" placeholder="pip install -r requirements.txt  or  npm install" />
+        </label>
+        <label class="toggle-chip" style="width:fit-content;">
+          <input id="cfgProjBind" type="checkbox" ${proj?.auto_host_bind !== false ? "checked" : ""} />
+          <span>Auto-bind to 0.0.0.0 so Android / iPad / LAN devices can connect</span>
+        </label>
+        <label>Extra Environment Variables (optional, KEY=VALUE per line)
+          <textarea id="cfgProjEnv" rows="3" placeholder="PORT=8000&#10;NODE_ENV=development">${esc(envLines)}</textarea>
+        </label>
+        <div class="action-group" style="justify-content:space-between;flex-wrap:wrap;">
+          <div class="action-group">
+            <button type="submit" class="btn btn-primary">Save Config</button>
+            ${proj ? `<button type="button" id="btnCfgProjInstallDeps" class="btn btn-accent">📦 Install Deps</button>` : ""}
+          </div>
+          ${proj?.has_overrides ? `<button type="button" id="btnCfgProjDelete" class="btn btn-danger btn-sm">${proj.source === "manual" ? "Remove" : "Reset Overrides"}</button>` : ""}
+        </div>
+        <pre id="cfgProjInstallOut" class="proj-log-pre hidden" style="max-height:200px;"></pre>
+      </form>`
+    );
+
+    $("#dialogBody").querySelectorAll("[data-pick-cmd]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const inp = $("#cfgProjCmd");
+        if (inp) inp.value = chip.dataset.pickCmd;
+      });
+    });
+
+    $("#formProjConfig")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const envObj = {};
+      ($("#cfgProjEnv")?.value || "").split("\n").forEach((line) => {
+        const t = line.trim();
+        if (!t || t.startsWith("#") || !t.includes("=")) return;
+        const idx = t.indexOf("=");
+        envObj[t.slice(0, idx).trim()] = t.slice(idx + 1).trim();
+      });
+      try {
+        await apiFetch("/projects/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: proj?.saved_id || proj?.id || "",
+            name: $("#cfgProjName").value.trim(),
+            path: $("#cfgProjPath").value.trim(),
+            command: $("#cfgProjCmd").value.trim(),
+            install_command: $("#cfgProjInstall").value.trim(),
+            port: Number($("#cfgProjPort").value || 0),
+            url_path: $("#cfgProjUrlPath").value.trim() || "/",
+            auto_host_bind: Boolean($("#cfgProjBind").checked),
+            env: envObj,
+            manual: isNew ? true : proj.source === "manual",
+          }),
+        });
+        toast("Project configuration saved!", "success");
+        closeModal("dialogModal");
+        await loadProjectsView();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    $("#btnCfgProjInstallDeps")?.addEventListener("click", async () => {
+      const pin = getProjectPin();
+      if (!pin) return;
+      const btn = $("#btnCfgProjInstallDeps");
+      const out = $("#cfgProjInstallOut");
+      btn.disabled = true;
+      btn.textContent = "Installing…";
+      out.classList.remove("hidden");
+      out.textContent = "Running dependency install on PC (this may take a minute)…";
+      try {
+        const res = await apiFetch(`/projects/${encodeURIComponent(proj.id)}/install`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin, command: $("#cfgProjInstall").value.trim() }),
+        });
+        out.textContent = res.output || "Installed successfully!";
+        toast("Dependencies installed!", "success");
+      } catch (err) {
+        out.textContent = `Error:\n${err.message}`;
+        toast("Install failed — see output", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📦 Install Deps";
+      }
+    });
+
+    $("#btnCfgProjDelete")?.addEventListener("click", async () => {
+      try {
+        await apiFetch(`/projects/${encodeURIComponent(proj.saved_id || proj.id)}`, { method: "DELETE" });
+        toast("Updated project list", "info");
+        closeModal("dialogModal");
+        await loadProjectsView();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function openAddProjectRootModal() {
+    openDialog(
+      "Add Projects Scan Folder",
+      `
+      <form id="formAddProjRoot" class="form-stack">
+        <p class="muted">HomeLAN will scan all Python &amp; Node.js folders inside this directory automatically.</p>
+        <label>Folder Path on PC
+          <input id="inpProjRootPath" type="text" placeholder="e.g., C:\\Projects or /home/vikram/projects" required />
+        </label>
+        <button type="submit" class="btn btn-primary">Add &amp; Scan Folder</button>
+      </form>`
+    );
+    $("#formAddProjRoot")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/projects/roots", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: $("#inpProjRootPath").value.trim() }),
+        });
+        toast("Project folder added!", "success");
+        closeModal("dialogModal");
+        await loadProjectsView();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function openCloneRepoModal() {
+    const defaultRoot = state.projectRoots[0] || state.projectSuggestedRoots[0] || "";
+    openDialog(
+      "Clone GitHub Repository onto PC",
+      `
+      <form id="formCloneRepo" class="form-stack">
+        <p class="muted">Clones directly onto your PC (uses your PC's Git / GitHub CLI credentials for private repos).</p>
+        <label>Repository (GitHub <code>owner/repo</code> or full Git URL)
+          <input id="inpCloneRepoUrl" type="text" placeholder="e.g., vikrang/NSE-Scanner-Hub" required />
+        </label>
+        <label>Destination Projects Folder on PC (optional)
+          <input id="inpCloneTargetRoot" type="text" value="${esc(defaultRoot)}" placeholder="Leave blank for default ~/projects" />
+        </label>
+        <button type="submit" id="btnCloneSubmit" class="btn btn-primary">⬇ Clone Repository</button>
+        <pre id="cloneRepoOut" class="proj-log-pre hidden" style="max-height:180px;"></pre>
+      </form>`
+    );
+    $("#formCloneRepo")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pin = getProjectPin();
+      if (!pin) return;
+      const btn = $("#btnCloneSubmit");
+      const out = $("#cloneRepoOut");
+      btn.disabled = true;
+      btn.textContent = "Cloning…";
+      out.classList.remove("hidden");
+      out.textContent = "Cloning repository on PC…";
+      try {
+        const res = await apiFetch("/projects/clone", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            repo_url: $("#inpCloneRepoUrl").value.trim(),
+            target_root: $("#inpCloneTargetRoot").value.trim(),
+            pin,
+          }),
+        });
+        out.textContent = res.output || `Ready at ${res.path}`;
+        toast(`Repository ${res.status}!`, "success");
+        await loadProjectsView();
+      } catch (err) {
+        out.textContent = `Error:\n${err.message}`;
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "⬇ Clone Repository";
+      }
+    });
+  }
+
+  // ==================== Cinema Video Player, TV Casting & Bluetooth Audio ====================
+  function buildCastPayloadForItem(item, fallbackRootId = state.activeRootId) {
+    const title = item.title || item.name || "HomeLAN Media";
+    const payload = {
+      title,
+      mime: item.mime || "",
+      category: item.category || "video",
+      artist: item.artist || "",
+      album: item.album || "",
+      art_url: item.art_url || "",
+      media_url: item.stream_url || "",
+      dlna_item_id: item.stream_url && item.id ? item.id : "",
+      root_id: !item.stream_url ? (item.root_id || fallbackRootId || "") : "",
+      rel_path: !item.stream_url ? (item.rel_path || "") : "",
+    };
+    return payload;
+  }
+
+  async function applySavedAudioSink(mediaEl) {
+    if (!mediaEl || !state.audioSinkId || typeof mediaEl.setSinkId !== "function") return;
+    try {
+      await mediaEl.setSinkId(state.audioSinkId);
+    } catch {
+      // ignore if previously selected device is no longer connected
+    }
+  }
+
+  async function selectBrowserAudioOutput(targetMediaEl = null) {
+    const els = [targetMediaEl, $("#globalAudio"), $("#cinemaVideo")].filter(Boolean);
+    // 1. Modern Chrome/Edge/Android selectAudioOutput() API (direct OS Bluetooth/Speaker picker)
+    if (navigator.mediaDevices && typeof navigator.mediaDevices.selectAudioOutput === "function") {
+      try {
+        const dev = await navigator.mediaDevices.selectAudioOutput();
+        if (dev && dev.deviceId) {
+          state.audioSinkId = dev.deviceId;
+          localStorage.setItem("hl_audio_sink", dev.deviceId);
+          for (const el of els) {
+            if (typeof el.setSinkId === "function") {
+              try { await el.setSinkId(dev.deviceId); } catch {}
+            }
+          }
+          toast(`Audio output switched to: ${dev.label || "Selected Device"}`, "success");
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === "NotAllowedError") return;
+      }
+    }
+    // 2. Fallback: open unified Cast & Bluetooth Output modal
+    openCastAndBluetoothModal(null, targetMediaEl);
+  }
+
+  async function renderCinemaVideoPlayer(body, item, url) {
+    const resumeKey = `hl_vid_pos_${item.id || `${state.activeRootId}:${item.rel_path}`}`;
+    const savedPos = Number(localStorage.getItem(resumeKey) || 0);
+
+    body.innerHTML = `
+      <div class="cinema-player">
+        <video id="cinemaVideo" controls autoplay playsinline crossorigin="anonymous" src="${esc(url)}"></video>
+        <div class="cinema-toolbar">
+          <div class="cinema-toolbar-group">
+            <button type="button" id="btnVidBack10" class="btn btn-ghost btn-sm" title="Rewind 10s">⏪ 10s</button>
+            <button type="button" id="btnVidFwd10" class="btn btn-ghost btn-sm" title="Forward 10s">10s ⏩</button>
+            <select id="vidSpeedSelect" class="select-ctrl" style="padding:4px 8px;font-size:0.78rem;" title="Playback Speed">
+              <option value="0.5">0.5×</option>
+              <option value="0.75">0.75×</option>
+              <option value="1" selected>1× Normal</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+            <select id="vidSubtitleSelect" class="select-ctrl hidden" style="padding:4px 8px;font-size:0.78rem;" title="Subtitles">
+              <option value="">CC: Off</option>
+            </select>
+          </div>
+          <div class="cinema-toolbar-group">
+            <button type="button" id="btnVidPip" class="btn btn-ghost btn-sm" title="Picture-in-Picture">⧉ PiP</button>
+            <button type="button" id="btnVidOutput" class="btn btn-ghost btn-sm" title="Select Bluetooth / Audio Output">🎧 Bluetooth / Audio</button>
+            <button type="button" id="btnVidCast" class="btn btn-accent btn-sm" title="Cast video to Smart TV (DLNA / AirPlay / Chromecast)">📺 Cast to TV</button>
+            <a class="btn btn-ghost btn-sm" href="${esc(url)}" target="_blank" rel="noopener" title="Open raw stream in VLC / Infuse">▶ VLC Stream</a>
+          </div>
+        </div>
+        <div id="vidResumeBar" class="muted hidden" style="font-size:0.8rem;"></div>
+      </div>`;
+
+    const vid = $("#cinemaVideo");
+    if (!vid) return;
+    applySavedAudioSink(vid);
+
+    if (savedPos > 15) {
+      const rb = $("#vidResumeBar");
+      if (rb) {
+        rb.classList.remove("hidden");
+        rb.innerHTML = `Saved position at <strong>${formatDuration(savedPos)}</strong> — <button type="button" id="btnVidResumeNow" class="btn btn-primary btn-sm" style="padding:2px 8px;">Resume</button>`;
+        $("#btnVidResumeNow")?.addEventListener("click", () => {
+          vid.currentTime = savedPos;
+          vid.play().catch(() => {});
+          rb.classList.add("hidden");
+        });
+      }
+    }
+
+    let lastSavedAt = 0;
+    vid.addEventListener("timeupdate", () => {
+      const now = Date.now();
+      if (now - lastSavedAt > 4000 && vid.duration > 30) {
+        lastSavedAt = now;
+        if (vid.currentTime > 10 && vid.currentTime < vid.duration - 15) {
+          localStorage.setItem(resumeKey, String(Math.floor(vid.currentTime)));
+        } else if (vid.currentTime >= vid.duration - 15) {
+          localStorage.removeItem(resumeKey);
+        }
+      }
+    });
+
+    $("#btnVidBack10")?.addEventListener("click", () => { vid.currentTime = Math.max(0, vid.currentTime - 10); });
+    $("#btnVidFwd10")?.addEventListener("click", () => { vid.currentTime = Math.min(vid.duration || vid.currentTime + 10, vid.currentTime + 10); });
+    $("#vidSpeedSelect")?.addEventListener("change", (e) => { vid.playbackRate = Number(e.target.value || 1); });
+    $("#btnVidPip")?.addEventListener("click", async () => {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (vid.requestPictureInPicture) {
+          await vid.requestPictureInPicture();
+        } else {
+          toast("Picture-in-Picture is not supported in this browser.", "info");
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+    $("#btnVidOutput")?.addEventListener("click", () => selectBrowserAudioOutput(vid));
+    $("#btnVidCast")?.addEventListener("click", () => {
+      openCastAndBluetoothModal(buildCastPayloadForItem(item, state.activeRootId), vid);
+    });
+
+    // Auto-discover sibling .srt / .vtt subtitles on PC and load as WebVTT tracks
+    try {
+      const subParams = new URLSearchParams();
+      if (item.stream_url && item.id) {
+        subParams.set("dlna_item_id", item.id);
+      } else if (state.activeRootId && item.rel_path) {
+        subParams.set("root_id", state.activeRootId);
+        subParams.set("rel_path", item.rel_path);
+      }
+      if ([...subParams.keys()].length) {
+        const subData = await apiFetch(`/media/subtitles?${subParams.toString()}`);
+        const subs = subData.subtitles || [];
+        const sel = $("#vidSubtitleSelect");
+        if (subs.length && sel) {
+          sel.classList.remove("hidden");
+          subs.forEach((s, idx) => {
+            const p = new URLSearchParams(subParams);
+            p.set("sub_name", s.name);
+            const track = document.createElement("track");
+            track.kind = "subtitles";
+            track.label = s.label || s.name;
+            track.srclang = "en";
+            track.src = `${apiBase()}/media/subtitle.vtt?${p.toString()}`;
+            if (idx === 0) track.default = true;
+            vid.appendChild(track);
+            const opt = document.createElement("option");
+            opt.value = String(idx);
+            opt.textContent = `CC: ${s.label || s.name}`;
+            if (idx === 0) opt.selected = true;
+            sel.appendChild(opt);
+          });
+          sel.addEventListener("change", () => {
+            const chosen = sel.value;
+            Array.from(vid.textTracks || []).forEach((tr, i) => {
+              tr.mode = chosen !== "" && String(i) === chosen ? "showing" : "disabled";
+            });
+          });
+        }
+      }
+    } catch {
+      // subtitles are optional
+    }
+  }
+
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.floor(Number(sec || 0)));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+  }
+
+  async function openCastAndBluetoothModal(castPayload = null, activeMediaEl = null) {
+    const hasNativeRemote = Boolean(
+      activeMediaEl &&
+      ((activeMediaEl.remote && typeof activeMediaEl.remote.prompt === "function") ||
+        typeof activeMediaEl.webkitShowPlaybackTargetPicker === "function")
+    );
+
+    openDialog(
+      castPayload ? `📺 Cast "${castPayload.title}" & Bluetooth Audio` : "📺 Smart TV Casting & Bluetooth Devices",
+      `
+      <div class="cast-section">
+        <div class="cast-section-head">
+          <strong>📺 Smart TVs &amp; DLNA Renderers (UPnP / AVTransport)</strong>
+          <button type="button" id="btnRescanCastTvs" class="btn btn-primary btn-sm">↻ Scan TVs</button>
+        </div>
+        ${hasNativeRemote ? `
+          <button type="button" id="btnBrowserNativeCast" class="btn btn-accent btn-sm" style="width:fit-content;">
+            📡 Open Browser Cast / AirPlay Picker (Chromecast / Apple TV)
+          </button>` : ""}
+        <div id="castTvList" class="cast-device-list"><div class="muted">Scanning LAN for Smart TVs &amp; DLNA speakers…</div></div>
+        <form id="formAddManualTv" class="form-row" style="margin-top:6px;">
+          <input id="inpManualTvName" type="text" placeholder="TV Name (e.g., Living Room TV)" />
+          <input id="inpManualTvLoc" type="url" placeholder="Renderer XML URL (if SSDP blocked)" required />
+          <button type="submit" class="btn btn-ghost btn-sm">+ Add TV</button>
+        </form>
+      </div>
+
+      <div class="cast-section" style="border-top:1px solid var(--border);padding-top:12px;">
+        <div class="cast-section-head">
+          <strong>🎧 This Device's Bluetooth / Audio Output</strong>
+          <button type="button" id="btnPickBrowserSink" class="btn btn-ghost btn-sm">Switch Output</button>
+        </div>
+        <div id="browserAudioList" class="cast-device-list"><div class="muted">Checking audio outputs…</div></div>
+      </div>
+
+      <div class="cast-section" style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:0;">
+        <div class="cast-section-head">
+          <strong>🔵 Host PC Bluetooth &amp; Audio Devices</strong>
+          <button type="button" id="btnRefreshHostBt" class="btn btn-ghost btn-sm">↻ Refresh PC BT</button>
+        </div>
+        <div id="hostBtList" class="cast-device-list"><div class="muted">Checking PC Bluetooth devices…</div></div>
+      </div>`
+    );
+
+    $("#btnBrowserNativeCast")?.addEventListener("click", async () => {
+      try {
+        if (activeMediaEl?.remote && typeof activeMediaEl.remote.prompt === "function") {
+          await activeMediaEl.remote.prompt();
+        } else if (typeof activeMediaEl?.webkitShowPlaybackTargetPicker === "function") {
+          activeMediaEl.webkitShowPlaybackTargetPicker();
+        }
+      } catch (err) {
+        toast(err.message || "Native cast cancelled", "info");
+      }
+    });
+
+    const loadTvs = async (rescan = false) => {
+      const box = $("#castTvList");
+      if (box) box.innerHTML = `<div class="muted">${rescan ? "Scanning LAN for Smart TVs…" : "Loading TVs…"}</div>`;
+      try {
+        const data = await apiFetch(`/cast/devices?rescan=${rescan ? "true" : "false"}`);
+        state.castDevices = data.devices || [];
+        if (!box) return;
+        if (!state.castDevices.length) {
+          box.innerHTML = `<div class="info-box">No UPnP/DLNA Smart TVs responded yet. Make sure your TV (Samsung, LG, Sony, Android TV, Kodi, or BubbleUPnP) is powered on and on the same Wi-Fi, then click <strong>↻ Scan TVs</strong>.</div>`;
+          return;
+        }
+        box.innerHTML = state.castDevices
+          .map((d) => {
+            const isCastingHere = state.castSession?.device_id === d.id;
+            return `
+              <div class="cast-device-row ${isCastingHere ? "active-dev" : ""}">
+                <div class="cast-device-info">
+                  <div class="cast-device-name">📺 ${esc(d.name)}</div>
+                  <div class="muted" style="font-size:0.75rem;">${esc([d.manufacturer, d.model, d.ip].filter(Boolean).join(" • "))}</div>
+                </div>
+                <div class="action-group">
+                  ${castPayload
+                    ? `<button type="button" class="btn btn-primary btn-sm" data-cast-to="${esc(d.id)}">▶ Cast Now</button>`
+                    : `<span class="badge ${isCastingHere ? "badge-online" : ""}">${isCastingHere ? "Active" : "Ready"}</span>`}
+                  ${d.manual && d.manual_id ? `<button type="button" class="btn btn-danger btn-sm" data-rm-tv="${esc(d.manual_id)}">✕</button>` : ""}
+                </div>
+              </div>`;
+          })
+          .join("");
+
+        box.querySelectorAll("[data-cast-to]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            btn.textContent = "Casting…";
+            try {
+              const res = await apiFetch("/cast/play", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ device_id: btn.dataset.castTo, ...castPayload }),
+              });
+              state.castSession = res.session;
+              toast(`Casting "${castPayload.title}" to ${res.device?.name || "TV"}!`, "success");
+              if (activeMediaEl && !activeMediaEl.paused) activeMediaEl.pause();
+              closeModal("dialogModal");
+              startCastRemotePolling();
+            } catch (err) {
+              toast(err.message, "error");
+              btn.disabled = false;
+              btn.textContent = "▶ Cast Now";
+            }
+          });
+        });
+
+        box.querySelectorAll("[data-rm-tv]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            await apiFetch(`/cast/devices/manual/${encodeURIComponent(btn.dataset.rmTv)}`, { method: "DELETE" });
+            loadTvs(true);
+          });
+        });
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="muted">⚠ ${esc(err.message)}</div>`;
+      }
+    };
+
+    const loadBrowserSinks = async () => {
+      const box = $("#browserAudioList");
+      if (!box) return;
+      const canSetSink = typeof HTMLMediaElement !== "undefined" && typeof HTMLMediaElement.prototype.setSinkId === "function";
+      if (!canSetSink || !navigator.mediaDevices?.enumerateDevices) {
+        box.innerHTML = `<div class="muted" style="font-size:0.8rem;">Your browser automatically uses your phone/device's active Bluetooth speaker or headphones from system Bluetooth settings.</div>`;
+        return;
+      }
+      try {
+        const all = await navigator.mediaDevices.enumerateDevices();
+        const outs = all.filter((d) => d.kind === "audiooutput");
+        if (!outs.length) {
+          box.innerHTML = `<div class="muted" style="font-size:0.8rem;">Click <strong>Switch Output</strong> to pick a Bluetooth speaker or headphones.</div>`;
+          return;
+        }
+        box.innerHTML = outs
+          .map((d) => {
+            const active = (state.audioSinkId || "default") === d.deviceId;
+            return `
+              <div class="cast-device-row ${active ? "active-dev" : ""}">
+                <div class="cast-device-info">
+                  <div class="cast-device-name">🎧 ${esc(d.label || (d.deviceId === "default" ? "System Default Output" : "Audio Output"))}</div>
+                </div>
+                <button type="button" class="btn ${active ? "btn-ghost" : "btn-primary"} btn-sm" data-use-sink="${esc(d.deviceId)}">${active ? "Active" : "Use"}</button>
+              </div>`;
+          })
+          .join("");
+        box.querySelectorAll("[data-use-sink]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const sid = btn.dataset.useSink;
+            state.audioSinkId = sid;
+            localStorage.setItem("hl_audio_sink", sid);
+            for (const el of [activeMediaEl, $("#globalAudio"), $("#cinemaVideo")].filter(Boolean)) {
+              if (typeof el.setSinkId === "function") {
+                try { await el.setSinkId(sid); } catch {}
+              }
+            }
+            toast("Switched browser audio output!", "success");
+            loadBrowserSinks();
+          });
+        });
+      } catch {
+        box.innerHTML = `<div class="muted" style="font-size:0.8rem;">Click <strong>Switch Output</strong> to choose a Bluetooth audio output.</div>`;
+      }
+    };
+
+    const loadHostBt = async () => {
+      const box = $("#hostBtList");
+      if (!box) return;
+      try {
+        const data = await apiFetch("/bluetooth/devices");
+        const bt = data.bluetooth_devices || [];
+        const aud = data.audio_outputs || [];
+        if (!bt.length && !aud.length) {
+          box.innerHTML = `<div class="muted" style="font-size:0.8rem;">No paired Bluetooth audio devices detected on this ${esc(data.os || "PC")}.</div>`;
+          return;
+        }
+        const rows = [];
+        bt.forEach((b) => {
+          const ctrlBtn = data.can_control_bt && b.mac
+            ? `<button type="button" class="btn btn-ghost btn-sm" data-bt-act="${b.connected ? "disconnect" : "connect"}" data-bt-id="${esc(b.mac)}">${b.connected ? "Disconnect" : "Connect"}</button>`
+            : `<span class="badge ${b.connected ? "badge-online" : ""}">${b.connected ? "Connected" : "Paired"}</span>`;
+          rows.push(`
+            <div class="cast-device-row ${b.connected ? "active-dev" : ""}">
+              <div class="cast-device-info">
+                <div class="cast-device-name">🔵 ${esc(b.name)}</div>
+                <div class="muted" style="font-size:0.74rem;">${esc(b.mac || "PC Bluetooth Device")}</div>
+              </div>
+              ${ctrlBtn}
+            </div>`);
+        });
+        aud.forEach((a) => {
+          const btn = data.os === "Linux"
+            ? `<button type="button" class="btn ${a.is_default ? "btn-ghost" : "btn-primary"} btn-sm" data-bt-act="set_audio_output" data-bt-id="${esc(a.id)}">${a.is_default ? "Default" : "Use on PC"}</button>`
+            : `<span class="badge">${a.is_bluetooth ? "Bluetooth Audio" : "PC Audio"}</span>`;
+          rows.push(`
+            <div class="cast-device-row ${a.is_default ? "active-dev" : ""}">
+              <div class="cast-device-info">
+                <div class="cast-device-name">${a.is_bluetooth ? "🎧" : "🔊"} ${esc(a.name)}</div>
+              </div>
+              ${btn}
+            </div>`);
+        });
+        if (data.os === "Windows") {
+          rows.push(`<button type="button" class="btn btn-ghost btn-sm" data-bt-act="open_settings" data-bt-id="settings">⚙ Open Windows Bluetooth Settings on PC</button>`);
+        }
+        box.innerHTML = rows.join("");
+        box.querySelectorAll("[data-bt-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const pin = sessionStorage.getItem("hl_pin") || prompt("Enter Security PIN (default: 1234):") || "";
+            if (!pin) return;
+            sessionStorage.setItem("hl_pin", pin);
+            try {
+              const res = await apiFetch("/bluetooth/action", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: btn.dataset.btAct, device_id: btn.dataset.btId, pin }),
+              });
+              toast(res.output || "Bluetooth action complete", "success");
+              loadHostBt();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          });
+        });
+      } catch (err) {
+        box.innerHTML = `<div class="muted">⚠ ${esc(err.message)}</div>`;
+      }
+    };
+
+    $("#btnRescanCastTvs")?.addEventListener("click", () => loadTvs(true));
+    $("#btnRefreshHostBt")?.addEventListener("click", loadHostBt);
+    $("#btnPickBrowserSink")?.addEventListener("click", () => selectBrowserAudioOutput(activeMediaEl));
+    $("#formAddManualTv")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch("/cast/devices/manual", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: $("#inpManualTvName").value.trim(),
+            location: $("#inpManualTvLoc").value.trim(),
+          }),
+        });
+        toast("Smart TV / DLNA Renderer added!", "success");
+        loadTvs(false);
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    loadTvs(false);
+    loadBrowserSinks();
+    loadHostBt();
+  }
+
+  function renderCastRemoteBar(statusData) {
+    const bar = $("#castRemoteBar");
+    if (!bar) return;
+    if (!statusData || !statusData.session) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const sess = statusData.session;
+    const playing = statusData.transport_state === "PLAYING" || statusData.transport_state === "TRANSITIONING";
+    $("#castRemoteTitle").textContent = sess.title || "Casting to TV";
+    $("#castRemoteSub").textContent = `📺 ${sess.device_name || "Smart TV"} • ${statusData.transport_state || "CONNECTED"}`;
+    $("#btnCastPlayPause").textContent = playing ? "⏸" : "▶";
+    $("#btnCastPlayPause").dataset.castState = playing ? "playing" : "paused";
+
+    const dur = Number(statusData.duration_sec || 0);
+    const pos = Number(statusData.position_sec || 0);
+    $("#castTimeCur").textContent = formatDuration(pos);
+    $("#castTimeDur").textContent = dur > 0 ? formatDuration(dur) : "--:--";
+    const slider = $("#castSeekSlider");
+    if (slider && !state.castSeeking) {
+      slider.max = dur > 0 ? String(dur) : "100";
+      slider.value = dur > 0 ? String(Math.min(pos, dur)) : "0";
+    }
+    if (typeof statusData.volume === "number") {
+      const vs = $("#castVolSlider");
+      if (vs) vs.value = String(statusData.volume);
+    }
+    if (typeof statusData.muted === "boolean") {
+      $("#btnCastMute").textContent = statusData.muted ? "🔇" : "🔊";
+      $("#btnCastMute").dataset.muted = statusData.muted ? "1" : "0";
+    }
+  }
+
+  async function pollCastStatus() {
+    if (!state.castSession?.device_id) return;
+    try {
+      const data = await apiFetch(`/cast/status?device_id=${encodeURIComponent(state.castSession.device_id)}`);
+      if (!data.session && state.castSession) data.session = state.castSession;
+      renderCastRemoteBar(data);
+    } catch {
+      // ignore transient poll errors
+    }
+  }
+
+  function startCastRemotePolling() {
+    if (state.castPollTimer) clearInterval(state.castPollTimer);
+    renderCastRemoteBar({ session: state.castSession, transport_state: "PLAYING", position_sec: 0, duration_sec: 0 });
+    pollCastStatus();
+    state.castPollTimer = setInterval(pollCastStatus, 3000);
+  }
+
+  function stopCastRemotePolling() {
+    if (state.castPollTimer) {
+      clearInterval(state.castPollTimer);
+      state.castPollTimer = null;
+    }
+    state.castSession = null;
+    $("#castRemoteBar")?.classList.add("hidden");
+  }
+
   // ==================== Navigation & Event Wiring ====================
   function setMobileSidebar(open) {
     const sb = $("#sidebar");
@@ -6729,6 +7858,7 @@
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${viewName}`));
     $$(".nav-pill, .mnav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === viewName));
     if (viewName === "media") loadMediaHub();
+    if (viewName === "projects") loadProjectsView();
     if (viewName === "devices") loadDevices();
     if (viewName === "drives") renderDrivesPage();
     if (viewName === "cloud") loadCloudView();
@@ -6738,6 +7868,94 @@
   function wireEvents() {
     $$(".nav-pill, .mnav-btn").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    // Projects Hub controls
+    $("#btnProjRefresh")?.addEventListener("click", loadProjectsView);
+    $("#btnProjAddFolder")?.addEventListener("click", openAddProjectRootModal);
+    $("#btnProjAddManual")?.addEventListener("click", () => openProjectConfigModal(null));
+    $("#btnProjCloneRepo")?.addEventListener("click", openCloneRepoModal);
+    $("#btnProjSavePin")?.addEventListener("click", () => {
+      const p = ($("#projPinInput")?.value || "").trim();
+      if (!p) { toast("Enter PIN first", "error"); return; }
+      sessionStorage.setItem("hl_pin", p);
+      toast("PIN unlocked for this session", "success");
+    });
+    $$(".proj-filter").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.projectFilter = btn.dataset.pfilter || "all";
+        $$(".proj-filter").forEach((b) => b.classList.toggle("active", b === btn));
+        renderProjectsGrid();
+      });
+    });
+    $("#projSearchInput")?.addEventListener("input", (e) => {
+      state.projectSearch = e.target.value || "";
+      renderProjectsGrid();
+    });
+
+    // Cast to TV & Bluetooth controls
+    $("#btnOpenCastDevices")?.addEventListener("click", () => openCastAndBluetoothModal(null, $("#globalAudio")));
+    $("#btnBarCast")?.addEventListener("click", () => {
+      const t = currentAudioTrack();
+      openCastAndBluetoothModal(t ? buildCastPayloadForItem(t, state.audioRootId) : null, $("#globalAudio"));
+    });
+    $("#btnCastPlayPause")?.addEventListener("click", async (e) => {
+      if (!state.castSession?.device_id) return;
+      const act = e.currentTarget.dataset.castState === "playing" ? "pause" : "play";
+      try {
+        await apiFetch("/cast/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: state.castSession.device_id, action: act }),
+        });
+        setTimeout(pollCastStatus, 400);
+      } catch (err) { toast(err.message, "error"); }
+    });
+    $("#btnCastStop")?.addEventListener("click", async () => {
+      if (!state.castSession?.device_id) return;
+      try {
+        await apiFetch("/cast/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: state.castSession.device_id, action: "stop" }),
+        });
+      } catch (err) { toast(err.message, "error"); }
+      stopCastRemotePolling();
+    });
+    $("#btnCastClose")?.addEventListener("click", () => $("#castRemoteBar")?.classList.add("hidden"));
+    $("#castSeekSlider")?.addEventListener("input", () => { state.castSeeking = true; });
+    $("#castSeekSlider")?.addEventListener("change", async (e) => {
+      state.castSeeking = false;
+      if (!state.castSession?.device_id) return;
+      try {
+        await apiFetch("/cast/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: state.castSession.device_id, action: "seek", value: Number(e.target.value || 0) }),
+        });
+      } catch (err) { toast(err.message, "error"); }
+    });
+    $("#castVolSlider")?.addEventListener("change", async (e) => {
+      if (!state.castSession?.device_id) return;
+      try {
+        await apiFetch("/cast/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: state.castSession.device_id, action: "volume", value: Number(e.target.value || 50) }),
+        });
+      } catch (err) { toast(err.message, "error"); }
+    });
+    $("#btnCastMute")?.addEventListener("click", async (e) => {
+      if (!state.castSession?.device_id) return;
+      const nextMute = e.currentTarget.dataset.muted !== "1";
+      try {
+        await apiFetch("/cast/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device_id: state.castSession.device_id, action: "mute", value: nextMute }),
+        });
+        setTimeout(pollCastStatus, 300);
+      } catch (err) { toast(err.message, "error"); }
     });
 
     $("#btnMobileMenu").addEventListener("click", () => {
