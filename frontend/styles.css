@@ -2431,7 +2431,8 @@ a:hover { text-decoration: underline; }
 
 .mp3-player {
   width: min(560px, 90vw);
-  margin: 0 auto;
+  margin: auto;
+  flex-shrink: 0;
   padding: 18px 20px;
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -2552,11 +2553,15 @@ a:hover { text-decoration: underline; }
   border-radius: 0;
   border: none;
 }
-.modal.is-fullscreen .preview-body img,
-.modal.is-fullscreen .preview-body video,
-.modal.is-fullscreen .preview-body iframe,
+.modal.is-fullscreen .preview-body > img,
+.modal.is-fullscreen .preview-body > video,
+.modal.is-fullscreen .preview-body > iframe,
+.modal.is-fullscreen .cinema-player video,
 .modal.is-fullscreen .code-editor {
-  max-height: calc(100vh - 92px);
+  max-height: calc(100vh - 110px);
+}
+.modal.is-fullscreen .preview-body > iframe,
+.modal.is-fullscreen .code-editor {
   height: calc(100vh - 92px);
 }
 
@@ -2568,6 +2573,7 @@ a:hover { text-decoration: underline; }
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 .modal-title-wrap { min-width: 0; }
 .modal-title-wrap h3 { margin: 0; font-size: 0.98rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -2578,13 +2584,18 @@ a:hover { text-decoration: underline; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   background: var(--preview-bg);
-  padding: 14px;
+  padding: 16px 14px;
 }
-.preview-body img { max-width: 100%; max-height: 70vh; border-radius: 8px; object-fit: contain; }
-.preview-body video { width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
-.preview-body iframe { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.preview-body > * {
+  margin-top: auto;
+  margin-bottom: auto;
+  flex-shrink: 0;
+}
+.preview-body > img { max-width: 100%; max-height: 70vh; border-radius: 8px; object-fit: contain; }
+.preview-body > video { width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
+.preview-body > iframe { width: 100%; height: 70vh; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
 .code-editor {
   width: 100%;
   height: 68vh;
@@ -3119,8 +3130,8 @@ a:hover { text-decoration: underline; }
 }
 
 .mp3-player.large-cover .mp3-cover {
-  width: 280px;
-  height: 280px;
+  width: min(260px, 68vw);
+  height: min(260px, 68vw);
 }
 .mp3-queue-toolbar {
   display: flex;
