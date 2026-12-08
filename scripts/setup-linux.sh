@@ -27,6 +27,12 @@ echo "==============================================="
 echo "  HomeLAN Suite - Linux Setup Helper"
 echo "==============================================="
 
+if [ -d "${PROJECT_ROOT}/.git" ] && command -v git >/dev/null 2>&1; then
+  echo "[0/5] Checking GitHub for latest HomeLAN Suite files..."
+  RUN_USER="${SUDO_USER:-$USER}"
+  sudo -u "${RUN_USER}" git -C "${PROJECT_ROOT}" pull --ff-only >/dev/null 2>&1 || true
+fi
+
 # 1. Install helper packages (7z, ethtool, cifs-utils)
 echo "[1/5] Installing ethtool, 7-Zip, and SMB/CIFS mounter utilities..."
 if command -v apt-get >/dev/null 2>&1; then

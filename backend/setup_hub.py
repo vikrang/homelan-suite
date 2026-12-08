@@ -380,6 +380,9 @@ def run_git_pull(install_deps: bool = False, peer_url: str = "") -> dict[str, An
     if proc.returncode != 0:
         raise RuntimeError(f"git pull failed (exit {proc.returncode}): {' | '.join(output_lines)}")
 
+    if updated:
+        _refresh_installed_assets(requirements_changed=False, force_deps=False)
+
     return {
         "status": "updated" if updated else "up_to_date",
         "updated": updated,
@@ -393,14 +396,51 @@ def run_git_pull(install_deps: bool = False, peer_url: str = "") -> dict[str, An
     }
 
 
+def _refresh_installed_assets(requirements_changed: bool = False, force_deps: bool = False) -> list[str]:
+    """
+    Keep local installed artifacts in sync after any update:
+    - Sync Python packages if requirements.txt changed (or requested)
+    - Regenerate installed user Auto-Start launcher/service file if already installed
+    (Downloadable installers & homelan-suite.zip are built live from BASE_DIR so they are always latest.)
+    """
+    notes: list[str] = []
+    req_file = BASE_DIR / "requirements.txt"
+    if (force_deps or requirements_changed) and req_file.is_file():
+        try:
+            p_pip = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "-q", "-r", str(req_file)],
+                cwd=str(BASE_DIR),
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if p_pip.returncode == 0:
+                notes.append("Updated Python dependencies from requirements.txt.")
+            else:
+                notes.append(f"Dependency sync warning: {(p_pip.stderr or p_pip.stdout).strip()[:160]}")
+        except Exception as exc:
+            notes.append(f"Dependency sync skipped: {exc}")
+
+    # Refresh installed user auto-start launcher if present so it points to latest flags/port
+    try:
+        auto = get_autostart_status()
+        if auto.get("user_startup_installed") or auto.get("user_service_installed"):
+            install_autostart()
+            notes.append("Refreshed installed Auto-Start launcher.")
+    except Exception:
+        pass
+
+    return notes
+
+
 def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> dict[str, Any]:
     """
     One-click Git update check for any PC:
     1. Fetches origin/<branch> (non-interactive, bounded timeout).
     2. Compares remote commit hash & timestamp against local HEAD.
     3. If already up to date -> returns immediately (NO restart).
-    4. If a newer commit is found -> fast-forwards with `git pull --ff-only`
-       and optionally restarts this HomeLAN server cleanly.
+    4. If a newer commit is found -> fast-forwards with `git pull --ff-only`,
+       refreshes dependencies & installed Auto-Start launchers, and optionally restarts.
     """
     if not (BASE_DIR / ".git").exists():
         raise RuntimeError("This folder is not a Git repository (installed from ZIP). Clone with git to enable direct Git updates.")
@@ -457,19 +497,13 @@ def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> d
         raise RuntimeError(f"Found newer commit {remote_hash}, but git pull failed: {err[:240]}")
 
     after = get_git_status()
-    if "requirements.txt" in (pull_proc.stdout or "") and (BASE_DIR / "requirements.txt").is_file():
-        try:
-            subprocess.run(
-                [sys.executable, "-m", "pip", "install", "-q", "-r", str(BASE_DIR / "requirements.txt")],
-                cwd=str(BASE_DIR),
-                capture_output=True,
-                text=True,
-                timeout=120,
-            )
-        except Exception:
-            pass
+    refresh_notes = _refresh_installed_assets(
+        requirements_changed=("requirements.txt" in (pull_proc.stdout or "")),
+        force_deps=False,
+    )
 
     restart_info = schedule_server_restart(delay_sec=0.8) if auto_restart else None
+    extra_note = (" " + " ".join(refresh_notes)) if refresh_notes else ""
     return {
         "status": "updated",
         "updated": True,
@@ -480,10 +514,11 @@ def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> d
         "commit_ts": after.get("commit_ts") or remote_ts,
         "commit_subject": after.get("commit_subject") or remote_subject,
         "commits_pulled": behind_count,
+        "refresh_notes": refresh_notes,
         "message": (
             f"Updated {local_hash} → {after.get('commit') or remote_hash} "
-            f"({behind_count} new commit{'s' if behind_count != 1 else ''})"
-            + (" — restarting…" if restart_info else ".")
+            f"({behind_count} new commit{'s' if behind_count != 1 else ''}).{extra_note}"
+            + (" Restarting…" if restart_info else "")
         ),
     }
 

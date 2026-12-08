@@ -21,7 +21,15 @@ Write-Host "  HomeLAN Suite - Boot Auto-Start Installer (Windows)" -ForegroundCo
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host "Project: $ProjectRoot" -ForegroundColor Gray
 
-# 1. Ensure virtual environment exists
+# 0. Pull latest updates if this folder is a Git checkout (offline-safe)
+if ((Test-Path (Join-Path $ProjectRoot ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host "`n[0/5] Checking GitHub for latest HomeLAN Suite files..." -ForegroundColor Yellow
+    Push-Location $ProjectRoot
+    git pull --ff-only 2>$null
+    Pop-Location
+}
+
+# 1. Ensure virtual environment exists and dependencies are up to date
 $PythonExe = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
 $PythonwExe = Join-Path $ProjectRoot ".venv\Scripts\pythonw.exe"
 
@@ -33,7 +41,10 @@ if (-not (Test-Path $PythonExe)) {
     & $PythonExe -m pip install -r requirements.txt
     Pop-Location
 } else {
-    Write-Host "`n[1/5] Python .venv found." -ForegroundColor Green
+    Write-Host "`n[1/5] Python .venv found — verifying latest dependencies..." -ForegroundColor Green
+    Push-Location $ProjectRoot
+    & $PythonExe -m pip install -q -r requirements.txt
+    Pop-Location
 }
 
 if (-not (Test-Path $PythonExe)) {

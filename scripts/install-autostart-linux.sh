@@ -19,22 +19,30 @@ PY_BIN="$PROJECT_ROOT/.venv/bin/python"
 echo "=== HomeLAN Suite Linux Boot Auto-Start Installer ==="
 echo "Project: $PROJECT_ROOT  (User: $RUN_USER)"
 
+if [ -d "$PROJECT_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+  echo "[0/4] Checking GitHub for latest HomeLAN Suite files..."
+  sudo -u "$RUN_USER" git -C "$PROJECT_ROOT" pull --ff-only >/dev/null 2>&1 || true
+fi
+
 if [ ! -x "$PY_BIN" ]; then
   echo "[1/4] Creating .venv and installing dependencies..."
   sudo -u "$RUN_USER" python3 -m venv "$PROJECT_ROOT/.venv"
   sudo -u "$RUN_USER" "$PY_BIN" -m pip install --upgrade pip
   sudo -u "$RUN_USER" "$PY_BIN" -m pip install -r "$PROJECT_ROOT/requirements.txt"
 else
-  echo "[1/4] Found .venv."
+  echo "[1/4] Found .venv — verifying latest dependencies..."
+  sudo -u "$RUN_USER" "$PY_BIN" -m pip install -q -r "$PROJECT_ROOT/requirements.txt" || true
 fi
 
-echo "[2/4] Opening firewall ports 8095/tcp & 8091/udp (if firewall active)..."
+echo "[2/4] Opening firewall ports 8095/tcp, 8091/udp & 1900/udp DLNA (if firewall active)..."
 if command -v ufw >/dev/null 2>&1; then
   ufw allow 8095/tcp >/dev/null 2>&1 || true
   ufw allow 8091/udp >/dev/null 2>&1 || true
+  ufw allow 1900/udp >/dev/null 2>&1 || true
 elif command -v firewall-cmd >/dev/null 2>&1; then
   firewall-cmd --permanent --add-port=8095/tcp >/dev/null 2>&1 || true
   firewall-cmd --permanent --add-port=8091/udp >/dev/null 2>&1 || true
+  firewall-cmd --permanent --add-port=1900/udp >/dev/null 2>&1 || true
   firewall-cmd --reload >/dev/null 2>&1 || true
 fi
 

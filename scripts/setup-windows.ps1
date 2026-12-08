@@ -25,6 +25,13 @@ Write-Host "===============================================" -ForegroundColor Cy
 Write-Host "  HomeLAN Suite - Windows Setup Helper" -ForegroundColor Cyan
 Write-Host "===============================================" -ForegroundColor Cyan
 
+if ((Test-Path (Join-Path $ProjectRoot ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    Write-Host "`n[0/5] Checking GitHub for latest HomeLAN Suite files..." -ForegroundColor Yellow
+    Push-Location $ProjectRoot
+    git pull --ff-only 2>$null
+    Pop-Location
+}
+
 # Check Admin
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
