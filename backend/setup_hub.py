@@ -212,7 +212,7 @@ def _run_git(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess[
     env = os.environ.copy()
     env["GIT_TERMINAL_PROMPT"] = "0"
     return subprocess.run(
-        ["git", *args],
+        ["git", "-c", "safe.directory=*", *args],
         cwd=str(BASE_DIR),
         capture_output=True,
         text=True,
@@ -528,10 +528,15 @@ def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> d
             "message": f"Already up to date ({branch} @ {local_hash}).",
         }
 
-    # Newer commit found -> pull cleanly!
+    # Newer commit found -> pull cleanly (auto-stashing local CRLF/dirty diffs if needed)
+    stashed = False
     pull_proc = _run_git(["pull", "--ff-only", "origin", branch], timeout=max(timeout, 60))
     if pull_proc.returncode != 0:
-        # Fallback to standard pull if fast-forward wasn't possible
+        stash_proc = _run_git(["stash", "push", "-u", "-m", "homelan-auto-update"], timeout=30)
+        if stash_proc.returncode == 0 and "No local changes" not in (stash_proc.stdout or ""):
+            stashed = True
+        pull_proc = _run_git(["pull", "--ff-only", "origin", branch], timeout=max(timeout, 60))
+    if pull_proc.returncode != 0:
         pull_proc = _run_git(["pull", "origin", branch], timeout=max(timeout, 60))
     if pull_proc.returncode != 0:
         err = (pull_proc.stderr or pull_proc.stdout or "").strip()
@@ -542,6 +547,8 @@ def check_and_update_from_git(auto_restart: bool = True, timeout: int = 25) -> d
         requirements_changed=("requirements.txt" in (pull_proc.stdout or "")),
         force_deps=False,
     )
+    if stashed:
+        refresh_notes.append("Saved local edits in git stash.")
 
     restart_info = schedule_server_restart(delay_sec=0.8) if auto_restart else None
     extra_note = (" " + " ".join(refresh_notes)) if refresh_notes else ""
