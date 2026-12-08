@@ -2326,4 +2326,10 @@ def serve_index():
     index_file = FRONTEND_DIR / "index.html"
     if not index_file.exists():
         return JSONResponse({"message": "HomeLAN Suite API running. Frontend not built yet."})
-    return FileResponse(str(index_file))
+    return FileResponse(
+        str(index_file),
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
