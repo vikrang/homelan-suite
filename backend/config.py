@@ -155,6 +155,9 @@ def _default_state() -> dict[str, Any]:
         "android_devices": [],  # [{"id": "android_...", "name": "...", "mode": "ftp|adb", ...}]
         "cloud_drives": [],  # [{"id": "cloud_...", "name": "...", "provider": "gdrive|onedrive|mega|yandex|dropbox|webdav|...", "mode": "local|webdav|rclone", ...}]
         "known_devices": [],  # [{"id": "...", "name": "...", "ip": "...", "mac": "...", "port": 8095, "os": "...", "is_homelan": true, "last_seen": "..."}]
+        "project_roots": [],  # ["/home/user/projects", "C:\\Projects"]
+        "projects": [],  # [{"id": "proj_...", "name": "...", "path": "...", "command": "...", "port": 8000, ...}]
+        "cast_renderers": [],  # Manual UPnP/DLNA TV renderer URLs [{"id": "...", "name": "...", "location": "http://..."}]
     }
 
 
@@ -197,6 +200,13 @@ class StateManager:
             if not isinstance(ms_defaults.get("libraries"), list):
                 ms_defaults["libraries"] = []
             defaults["media_server"] = ms_defaults
+
+            if not isinstance(defaults.get("project_roots"), list):
+                defaults["project_roots"] = []
+            if not isinstance(defaults.get("projects"), list):
+                defaults["projects"] = []
+            if not isinstance(defaults.get("cast_renderers"), list):
+                defaults["cast_renderers"] = []
 
             self.state = defaults
             self.save()
@@ -579,6 +589,137 @@ class StateManager:
             before = len(devices)
             self.state["known_devices"] = [d for d in devices if d["id"] != device_id]
             if len(self.state["known_devices"]) != before:
+                self.save()
+                return True
+            return False
+
+    # --- Projects Hub (Roots & Custom Project Configs) ---
+    def list_project_roots(self) -> list[str]:
+        with _lock:
+            return list(self.state.get("project_roots", []))
+
+    def add_project_root(self, path: str) -> str:
+        resolved = str(Path(path).expanduser().resolve())
+        norm = os.path.normcase(resolved)
+        with _lock:
+            roots = self.state.setdefault("project_roots", [])
+            for existing in roots:
+                if os.path.normcase(existing) == norm:
+                    return existing
+            roots.append(resolved)
+            self.save()
+            return resolved
+
+    def remove_project_root(self, path: str) -> bool:
+        norm = os.path.normcase(str(Path(path).expanduser().resolve())) if path else ""
+        raw_norm = os.path.normcase(path.strip()) if path else ""
+        with _lock:
+            roots = self.state.get("project_roots", [])
+            before = len(roots)
+            self.state["project_roots"] = [
+                r for r in roots if os.path.normcase(r) not in (norm, raw_norm)
+            ]
+            if len(self.state["project_roots"]) != before:
+                self.save()
+                return True
+            return False
+
+    def list_saved_projects(self) -> list[dict[str, Any]]:
+        with _lock:
+            return [dict(p) for p in self.state.get("projects", [])]
+
+    def upsert_project(self, proj: dict[str, Any]) -> dict[str, Any]:
+        resolved_path = str(Path(proj["path"]).expanduser().resolve()) if proj.get("path") else ""
+        norm_path = os.path.normcase(resolved_path) if resolved_path else ""
+        pid = (proj.get("id") or "").strip()
+        with _lock:
+            items = self.state.setdefault("projects", [])
+            target = None
+            for p in items:
+                if (pid and p.get("id") == pid) or (norm_path and os.path.normcase(p.get("path", "")) == norm_path):
+                    target = p
+                    break
+            if target is None:
+                rec = {
+                    "id": pid or f"proj_{uuid.uuid4().hex[:8]}",
+                    "name": (proj.get("name") or Path(resolved_path).name or "Project").strip(),
+                    "path": resolved_path,
+                    "kind": (proj.get("kind") or "").strip(),
+                    "command": (proj.get("command") or "").strip(),
+                    "install_command": (proj.get("install_command") or "").strip(),
+                    "port": int(proj["port"]) if proj.get("port") else 0,
+                    "url_path": (proj.get("url_path") or "/").strip() or "/",
+                    "auto_host_bind": bool(proj.get("auto_host_bind", True)),
+                    "env": dict(proj.get("env") or {}),
+                    "notes": (proj.get("notes") or "").strip(),
+                    "manual": bool(proj.get("manual", True)),
+                    "updated_at": _utc_now(),
+                }
+                items.append(rec)
+                self.save()
+                return dict(rec)
+
+            for k in ("name", "kind", "command", "install_command", "url_path", "notes"):
+                if k in proj and proj[k] is not None:
+                    target[k] = str(proj[k]).strip()
+            if resolved_path:
+                target["path"] = resolved_path
+            if "port" in proj and proj["port"] is not None:
+                try:
+                    target["port"] = int(proj["port"])
+                except (TypeError, ValueError):
+                    target["port"] = 0
+            if "auto_host_bind" in proj and proj["auto_host_bind"] is not None:
+                target["auto_host_bind"] = bool(proj["auto_host_bind"])
+            if "env" in proj and isinstance(proj["env"], dict):
+                target["env"] = {str(k): str(v) for k, v in proj["env"].items() if str(k).strip()}
+            if "manual" in proj and proj["manual"] is not None:
+                target["manual"] = bool(proj["manual"])
+            target["updated_at"] = _utc_now()
+            self.save()
+            return dict(target)
+
+    def remove_project(self, proj_id: str) -> bool:
+        with _lock:
+            items = self.state.get("projects", [])
+            before = len(items)
+            self.state["projects"] = [p for p in items if p.get("id") != proj_id]
+            if len(self.state["projects"]) != before:
+                self.save()
+                return True
+            return False
+
+    # --- Manual UPnP/DLNA Cast Renderers ---
+    def list_cast_renderers(self) -> list[dict[str, Any]]:
+        with _lock:
+            return [dict(r) for r in self.state.get("cast_renderers", [])]
+
+    def upsert_cast_renderer(self, name: str, location: str) -> dict[str, Any]:
+        loc = location.strip()
+        with _lock:
+            items = self.state.setdefault("cast_renderers", [])
+            for r in items:
+                if r.get("location") == loc:
+                    if name.strip():
+                        r["name"] = name.strip()
+                    self.save()
+                    return dict(r)
+            rec = {
+                "id": f"cast_{uuid.uuid4().hex[:8]}",
+                "name": name.strip() or loc,
+                "location": loc,
+                "added_at": _utc_now(),
+            }
+            items.append(rec)
+            self.save()
+            return dict(rec)
+
+    def remove_cast_renderer(self, renderer_id: str) -> bool:
+        with _lock:
+            items = self.state.get("cast_renderers", [])
+            before = len(items)
+            self.state["cast_renderers"] = [r for r in items if r.get("id") != renderer_id]
+            if len(self.state["cast_renderers"]) != before:
                 self.save()
                 return True
             return False

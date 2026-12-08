@@ -3186,3 +3186,436 @@ a:hover { text-decoration: underline; }
   gap: 8px;
   padding: 2px 2px 4px;
 }
+
+/* ============================================================
+   Projects Hub (PC Python & Node.js Launcher)
+   ============================================================ */
+.nav-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: var(--success);
+  color: #fff;
+}
+
+.proj-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.proj-caps-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.proj-badges-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.proj-pin-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.proj-roots-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.proj-roots-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.proj-roots-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.proj-root-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.proj-root-chip.suggested {
+  cursor: pointer;
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+
+.proj-root-chip.suggested:hover {
+  background: var(--primary);
+  color: #fff;
+}
+
+.proj-root-rm {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+
+.proj-root-rm:hover {
+  color: var(--danger);
+}
+
+.proj-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.proj-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+
+.proj-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.proj-card.is-running {
+  border-color: var(--success-border);
+  box-shadow: 0 0 0 1px var(--success-soft);
+}
+
+.proj-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proj-card-title {
+  font-weight: 700;
+  font-size: 0.98rem;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.proj-card-path {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proj-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.proj-status-pill.running {
+  background: var(--success-soft);
+  color: var(--success-text);
+  border-color: var(--success-border);
+}
+
+.proj-status-pill.error {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+
+.proj-cmd-box {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.77rem;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--code-text);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.proj-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.proj-log-pre {
+  background: #10141a;
+  color: #dbe4ef;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  line-height: 1.48;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  max-height: 56vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+
+.proj-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.proj-quick-chip {
+  font-size: 0.74rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.proj-quick-chip:hover {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+/* ============================================================
+   Multimedia Cinema Video Player & Cast / Bluetooth Controls
+   ============================================================ */
+.cinema-player {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  align-items: center;
+}
+
+.cinema-player video {
+  width: 100%;
+  max-height: 68vh;
+  border-radius: var(--radius-sm);
+  background: #000;
+  outline: none;
+}
+
+.cinema-toolbar {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.cinema-toolbar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.media-cast-mini {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  border: none;
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+}
+
+.media-cast-mini:hover {
+  background: var(--primary);
+}
+
+/* Persistent Smart TV Cast Remote Bar */
+.cast-remote-bar {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 14px;
+  z-index: 46;
+  background: var(--bg-card);
+  border: 1px solid var(--accent-border);
+  box-shadow: var(--shadow);
+  border-radius: var(--radius);
+  padding: 9px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.cast-remote-meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 170px;
+  max-width: 280px;
+  overflow: hidden;
+}
+
+.cast-remote-meta strong {
+  display: block;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cast-live-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-soft);
+  flex-shrink: 0;
+}
+
+.cast-remote-controls,
+.cast-remote-seek,
+.cast-remote-vol {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.cast-remote-seek {
+  flex: 1;
+  min-width: 160px;
+}
+
+.cast-remote-seek input[type="range"] {
+  flex: 1;
+}
+
+.cast-remote-vol input[type="range"] {
+  width: 82px;
+}
+
+/* Cast & Bluetooth Picker Modal */
+.cast-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.cast-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cast-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cast-device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.cast-device-row.active-dev {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.cast-device-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cast-device-name {
+  font-weight: 600;
+  font-size: 0.88rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 780px) {
+  .proj-grid {
+    grid-template-columns: 1fr;
+  }
+  .cast-remote-bar {
+    bottom: 66px;
+    left: 8px;
+    right: 8px;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .cast-remote-vol {
+    display: none;
+  }
+}
+

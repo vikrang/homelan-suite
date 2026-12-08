@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import socket
@@ -18,9 +19,11 @@ from typing import Any
 from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
-from .config import get_all_active_ipv4_interfaces, state_manager
+from .config import DATA_DIR, get_all_active_ipv4_interfaces, state_manager
 from .files import AUDIO_EXTS, IMAGE_EXTS, SEARCH_SKIP_DIRS, VIDEO_EXTS, classify_file
 from .media_tags import clear_art_cache, extract_audio_metadata, extract_embedded_art, find_folder_cover
+
+DLNA_META_CACHE_FILE = DATA_DIR / "dlna_meta_cache.json"
 
 SSDP_MCAST_GRP = "239.255.255.250"
 SSDP_PORT = 1900
@@ -208,7 +211,29 @@ class MediaLibraryIndex:
             "folders": 0,
             "with_art": 0,
         }
+        self._meta_cache: dict[str, dict[str, Any]] = self._load_meta_cache()
         self._build_empty_tree()
+
+    @staticmethod
+    def _load_meta_cache() -> dict[str, dict[str, Any]]:
+        try:
+            if DLNA_META_CACHE_FILE.is_file():
+                raw = json.loads(DLNA_META_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return raw
+        except (OSError, json.JSONDecodeError):
+            pass
+        return {}
+
+    @staticmethod
+    def _save_meta_cache(cache: dict[str, dict[str, Any]]) -> None:
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = DLNA_META_CACHE_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(DLNA_META_CACHE_FILE)
+        except OSError:
+            pass
 
     def _build_empty_tree(self) -> None:
         root = ContainerNode("0", "-1", "HomeLAN Media")
@@ -243,6 +268,11 @@ class MediaLibraryIndex:
         t0 = time.monotonic()
         if clear_caches:
             clear_art_cache()
+            meta_cache: dict[str, dict[str, Any]] = {}
+        else:
+            meta_cache = dict(self._meta_cache)
+        new_meta_cache: dict[str, dict[str, Any]] = {}
+        cache_dirty = clear_caches
 
         try:
             libraries = state_manager.get_effective_media_libraries()
@@ -410,9 +440,22 @@ class MediaLibraryIndex:
                         art_id, art_mime = folder_art_id, folder_art_mime
 
                         if cat == "audio":
-                            meta = extract_audio_metadata(entry_path, lib_path)
-                            if meta["has_embedded_art"]:
-                                art_id, art_mime = _register_embedded_art(entry_path, meta["art_mime"])
+                            cache_key = str(entry_path)
+                            mtime_i = int(st.st_mtime)
+                            cached_rec = meta_cache.get(cache_key)
+                            if (
+                                isinstance(cached_rec, dict)
+                                and cached_rec.get("s") == st.st_size
+                                and cached_rec.get("m") == mtime_i
+                                and isinstance(cached_rec.get("d"), dict)
+                            ):
+                                meta = cached_rec["d"]
+                            else:
+                                meta = extract_audio_metadata(entry_path, lib_path)
+                                cache_dirty = True
+                            new_meta_cache[cache_key] = {"s": st.st_size, "m": mtime_i, "d": meta}
+                            if meta.get("has_embedded_art"):
+                                art_id, art_mime = _register_embedded_art(entry_path, meta.get("art_mime", ""))
                             item = MediaItem(
                                 item_id=item_id,
                                 lib_id=lib_id,
@@ -683,7 +726,11 @@ class MediaLibraryIndex:
             with_art = sum(1 for it in items.values() if it.art_id)
             elapsed_ms = int((time.monotonic() - t0) * 1000)
 
+            if cache_dirty or len(new_meta_cache) != len(meta_cache):
+                self._save_meta_cache(new_meta_cache)
+
             with self._lock:
+                self._meta_cache = new_meta_cache
                 self._containers = containers
                 self._items = items
                 self._art_sources = art_sources

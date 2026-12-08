@@ -9,7 +9,7 @@
   <title>HomeLAN Suite — Storage Pool, Media & WOL</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261207a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208a" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -43,6 +43,11 @@
         <button class="nav-pill" data-view="media">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           <span>Media</span>
+        </button>
+        <button class="nav-pill" data-view="projects">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Projects</span>
+          <span id="navProjectsBadge" class="nav-count-badge hidden">0</span>
         </button>
         <button class="nav-pill" data-view="drives">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
@@ -261,13 +266,14 @@
         <section id="view-media" class="view">
           <div class="section-header">
             <div>
-              <h2>Media Hub, Music Playlists &amp; DLNA Media Server</h2>
-              <p class="muted">Browse albums, artists &amp; saved playlists with HD cover art, or stream over UPnP/DLNA &amp; M3U8 to VLC, Smart TVs, Android &amp; iPad.</p>
+              <h2>Media Hub, Video Player, Cast to TV &amp; DLNA Server</h2>
+              <p class="muted">Play music &amp; HD videos with subtitles, cast directly to Smart TVs (UPnP/DLNA), route audio to Bluetooth speakers, or stream to VLC &amp; Android/iPad.</p>
             </div>
             <div class="action-group">
+              <button id="btnOpenCastDevices" class="btn btn-accent">📺 Cast to TV &amp; Bluetooth</button>
               <button id="btnOpenConsolidator" class="btn btn-ghost">📦 Consolidate to D:\music &amp; D:\movies</button>
               <button id="btnRescanMediaServer" class="btn btn-primary">↻ Rescan Libraries</button>
-              <a id="btnOpenJellyfin" class="btn btn-accent hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
+              <a id="btnOpenJellyfin" class="btn btn-ghost hidden" target="_blank" rel="noopener">▶ Open Jellyfin</a>
             </div>
           </div>
 
@@ -347,6 +353,7 @@
           <div class="media-browser-bar">
             <div class="seg-group" id="mediaModeTabs">
               <button class="seg-btn media-mode active" data-mode="player">🎵 Music Player &amp; Playlists</button>
+              <button class="seg-btn media-mode" data-mode="videos">🎬 Videos &amp; Movies</button>
               <button class="seg-btn media-mode" data-mode="folders">📁 DLNA Folders</button>
               <button class="seg-btn media-mode" data-mode="albums">💿 DLNA Albums</button>
               <button class="seg-btn media-mode" data-mode="artists">🎤 DLNA Artists</button>
@@ -815,6 +822,59 @@
             <div id="setupMacTable" class="muted">Loading…</div>
           </div>
         </section>
+
+        <!-- ================= VIEW: PROJECTS HUB ================= -->
+        <section id="view-projects" class="view">
+          <div class="section-header">
+            <div>
+              <h2>PC Projects Hub (Python &amp; Node.js Launcher)</h2>
+              <p class="muted">Start, stop, update (`git pull`), view live logs, and open your PC's Python &amp; Node.js projects from Android, iPad, or any browser on your LAN / Tailscale.</p>
+            </div>
+            <div class="action-group">
+              <button id="btnProjAddFolder" class="btn btn-ghost">+ Scan Folder</button>
+              <button id="btnProjAddManual" class="btn btn-ghost">+ Add Project</button>
+              <button id="btnProjCloneRepo" class="btn btn-accent">⬇ Clone Git Repo</button>
+              <button id="btnProjRefresh" class="btn btn-primary">↻ Refresh</button>
+            </div>
+          </div>
+
+          <div class="panel-card proj-status-card">
+            <div class="proj-caps-row">
+              <div id="projRuntimeBadges" class="proj-badges-group">
+                <span class="badge">Detecting PC runtimes…</span>
+              </div>
+              <div class="proj-pin-group">
+                <input id="projPinInput" type="password" inputmode="numeric" class="cons-pin-input" placeholder="PIN (default 1234)" title="Security PIN required to Start/Stop/Pull projects" />
+                <button id="btnProjSavePin" type="button" class="btn btn-ghost btn-sm" title="Remember PIN for this browser session">Unlock</button>
+              </div>
+            </div>
+
+            <div class="proj-roots-bar">
+              <div class="proj-roots-label muted">Scanned Project Folders:</div>
+              <div id="projRootsChips" class="proj-roots-chips"></div>
+            </div>
+            <div id="projSuggestedRootsRow" class="proj-roots-bar hidden">
+              <div class="proj-roots-label muted">Detected on PC (1-click add):</div>
+              <div id="projSuggestedRootsChips" class="proj-roots-chips"></div>
+            </div>
+          </div>
+
+          <div class="proj-filter-bar">
+            <div class="seg-group" id="projFilterTabs">
+              <button class="seg-btn proj-filter active" data-pfilter="all">All</button>
+              <button class="seg-btn proj-filter" data-pfilter="running">● Running</button>
+              <button class="seg-btn proj-filter" data-pfilter="python">🐍 Python</button>
+              <button class="seg-btn proj-filter" data-pfilter="node">⬢ Node.js</button>
+              <button class="seg-btn proj-filter" data-pfilter="git">Git Repos</button>
+            </div>
+            <div class="search-box" style="min-width:220px;">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input id="projSearchInput" type="search" placeholder="Filter projects by name, branch, framework…" />
+            </div>
+          </div>
+
+          <div id="projectsGrid" class="proj-grid"></div>
+        </section>
       </main>
     </div>
 
@@ -828,13 +888,13 @@
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
         <span>Media</span>
       </button>
+      <button class="mnav-btn" data-view="projects">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span>Projects</span>
+      </button>
       <button class="mnav-btn" data-view="drives">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
         <span>Drives</span>
-      </button>
-      <button class="mnav-btn" data-view="cloud">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-        <span>Cloud</span>
       </button>
       <button class="mnav-btn" data-view="devices">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
@@ -870,8 +930,34 @@
       <button id="btnBarMute" class="mini-btn" title="Mute / Unmute">🔊</button>
       <input id="barVolSlider" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
     </div>
+    <button id="btnBarCast" class="mini-btn" title="Cast to Smart TV / Bluetooth">📺</button>
     <button id="btnExpandAudio" class="mini-btn" title="Open Full Player">⤢</button>
     <button id="btnCloseAudio" class="icon-btn" title="Stop & Close Player">✕</button>
+  </div>
+
+  <!-- Persistent Smart TV / DLNA Cast Remote Control Bar -->
+  <div id="castRemoteBar" class="cast-remote-bar hidden">
+    <div class="cast-remote-meta">
+      <span class="cast-live-dot"></span>
+      <div style="min-width:0;">
+        <strong id="castRemoteTitle">Casting to TV</strong>
+        <div id="castRemoteSub" class="muted" style="font-size:0.75rem;">—</div>
+      </div>
+    </div>
+    <div class="cast-remote-controls">
+      <button id="btnCastPlayPause" class="btn btn-primary btn-sm" title="Play / Pause on TV">⏸</button>
+      <button id="btnCastStop" class="mini-btn" title="Stop Casting">⏹</button>
+    </div>
+    <div class="cast-remote-seek">
+      <span id="castTimeCur" class="audio-time">0:00</span>
+      <input id="castSeekSlider" type="range" min="0" max="100" value="0" step="1" aria-label="Seek TV" />
+      <span id="castTimeDur" class="audio-time">0:00</span>
+    </div>
+    <div class="cast-remote-vol">
+      <button id="btnCastMute" class="mini-btn" title="Mute TV">🔊</button>
+      <input id="castVolSlider" type="range" min="0" max="100" value="50" step="1" aria-label="TV Volume" />
+    </div>
+    <button id="btnCastClose" class="icon-btn" title="Hide TV Remote">✕</button>
   </div>
 
   <!-- Upload / Transfer Progress Drawer -->
@@ -925,6 +1011,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261207a"></script>
+  <script src="/static/app.js?v=20261208a"></script>
 </body>
 </html>
