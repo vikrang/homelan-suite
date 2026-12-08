@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="nc">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <meta name="theme-color" content="#4e6b88" />
+  <meta name="theme-color" content="#0a1e42" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="HomeLAN" />
   <title>HomeLAN Suite — Storage Pool, Media & WOL</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261208e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208j" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -74,8 +74,9 @@
           <span id="topbarUpdateDot" class="update-dot hidden" aria-hidden="true"></span>
         </button>
         <button id="btnOpenManual" class="icon-btn" title="User Manual & Help" aria-label="User Manual">?</button>
-        <button id="btnThemeToggle" class="icon-btn" title="Switch Light / Dark Theme" aria-label="Toggle Theme">
-          <svg id="themeIconSun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <button id="btnThemeToggle" class="icon-btn" title="Theme: NC Blue (click to switch NC / Dark / Light)" aria-label="Toggle Theme">
+          <span id="themeIconNc" class="theme-nc-badge">NC</span>
+          <svg id="themeIconSun" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
           <svg id="themeIconMoon" class="hidden" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
         </button>
         <button id="btnSettings" class="icon-btn" title="Settings">
@@ -167,7 +168,7 @@
                   <option value="type">Type</option>
                 </select>
                 <button id="btnSortDir" class="nav-arrow-btn" title="Toggle Ascending / Descending">▲</button>
-                <div class="seg-group" role="group" aria-label="View Mode">
+                <div class="seg-group view-mode-group" role="group" aria-label="View Mode">
                   <button id="btnViewGrid" class="seg-btn active" title="Grid View">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
                   </button>
@@ -227,55 +228,100 @@
           <input id="folderUploadInput" type="file" webkitdirectory directory multiple hidden />
 
           <div class="explorer-body" id="explorerBody">
-            <!-- Collapsible Folder Tree Pane -->
-            <aside id="folderTreePane" class="tree-pane hidden" aria-label="Folder Tree">
-              <div class="tree-pane-header">
-                <span id="treeRootLabel" class="tree-root-title">Folder Tree</span>
-                <button id="btnRefreshTree" class="mini-btn" title="Refresh Folder Tree">↻</button>
-              </div>
-              <div id="folderTreeContent" class="tree-content"></div>
-            </aside>
-
-            <!-- Single or Twin File Explorer Panes -->
+            <!-- Single or Twin File Explorer Panes (each with its own collapsible Folder Tree + Drive Combo) -->
             <div id="explorerPanes" class="explorer-panes">
               <div id="paneLeft" class="explorer-pane active-pane" data-pane="left">
                 <div class="pane-header-bar twin-only">
                   <span class="pane-badge">Left</span>
-                  <span id="paneLeftPath" class="pane-path-label muted">—</span>
+                  <button id="btnLeftTree" class="mini-btn nc-mini-btn pane-tree-btn" title="Toggle Left Folder Tree">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v12"/><path d="M6 9h6"/><path d="M6 15h6"/><rect x="12" y="6" width="9" height="5" rx="1.2"/><rect x="12" y="13" width="9" height="5" rx="1.2"/></svg>
+                  </button>
+                  <select id="leftDriveSelect" class="select-ctrl pane-drive-select" title="Drive for Left Pane (Alt+F1)"></select>
+                  <button id="btnLeftRoot" class="mini-btn nc-mini-btn" title="Drive Root (\)">\</button>
+                  <button id="btnLeftUp" class="mini-btn nc-mini-btn" title="Parent folder (Backspace)">↑</button>
+                  <button id="btnLeftRefresh" class="mini-btn nc-mini-btn" title="Refresh Left Pane (Ctrl+R)">↻</button>
+                  <button id="btnLeftSync" class="mini-btn nc-mini-btn" title="Match Right Pane to Left Pane">=</button>
                   <div class="pane-quick-btns">
-                    <button id="btnCopyToRight" class="mini-btn" title="Copy selected items to Right Pane">Copy →</button>
-                    <button id="btnMoveToRight" class="mini-btn" title="Move selected items to Right Pane">Move →</button>
+                    <button id="btnCopyToRight" class="mini-btn" title="Copy selected/focused to Right Pane (F5)">Copy →</button>
+                    <button id="btnMoveToRight" class="mini-btn" title="Move selected/focused to Right Pane (F6)">Move →</button>
                   </div>
                 </div>
-                <div id="fileDropZone" class="file-canvas">
-                  <div id="dropOverlay" class="drop-overlay hidden">
-                    <div class="drop-card">
-                      <div class="drop-icon">⬆</div>
-                      <h3>Drop files or folders to upload</h3>
-                      <p>Transfers directly over your local gigabit LAN</p>
+                <div id="leftBreadcrumbs" class="pane-breadcrumbs twin-only"></div>
+                <div class="pane-body-row">
+                  <aside id="folderTreePane" class="tree-pane hidden" aria-label="Left Folder Tree">
+                    <div class="tree-pane-header">
+                      <select id="leftTreeDriveSelect" class="select-ctrl tree-drive-select" title="Choose drive for Left Tree"></select>
+                      <button id="btnRefreshTree" class="mini-btn" title="Refresh Left Folder Tree">↻</button>
+                      <button id="btnCloseLeftTree" class="mini-btn" title="Collapse Left Folder Tree">✕</button>
                     </div>
+                    <div id="folderTreeContent" class="tree-content"></div>
+                  </aside>
+                  <div id="fileDropZone" class="file-canvas">
+                    <div id="dropOverlay" class="drop-overlay hidden">
+                      <div class="drop-card">
+                        <div class="drop-icon">⬆</div>
+                        <h3>Drop files or folders to upload</h3>
+                        <p>Transfers directly over your local gigabit LAN</p>
+                      </div>
+                    </div>
+                    <div id="fileListContainer" class="file-grid"></div>
                   </div>
-                  <div id="fileListContainer" class="file-grid"></div>
+                </div>
+                <div id="paneLeftFooter" class="pane-nc-footer twin-only">
+                  <span class="nc-foot-focus">—</span>
+                  <span class="nc-foot-summary">—</span>
                 </div>
               </div>
 
               <div id="paneRight" class="explorer-pane hidden" data-pane="right">
                 <div class="pane-header-bar">
                   <span class="pane-badge">Right</span>
-                  <select id="rightDriveSelect" class="select-ctrl pane-drive-select" title="Drive for Right Pane"></select>
-                  <button id="btnRightUp" class="mini-btn" title="Parent folder">↑</button>
-                  <button id="btnRightRefresh" class="mini-btn" title="Refresh Right Pane">↻</button>
+                  <button id="btnRightTree" class="mini-btn nc-mini-btn pane-tree-btn" title="Toggle Right Folder Tree">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3v12"/><path d="M6 9h6"/><path d="M6 15h6"/><rect x="12" y="6" width="9" height="5" rx="1.2"/><rect x="12" y="13" width="9" height="5" rx="1.2"/></svg>
+                  </button>
+                  <select id="rightDriveSelect" class="select-ctrl pane-drive-select" title="Drive for Right Pane (Alt+F2)"></select>
+                  <button id="btnRightRoot" class="mini-btn nc-mini-btn" title="Drive Root (\)">\</button>
+                  <button id="btnRightUp" class="mini-btn nc-mini-btn" title="Parent folder (Backspace)">↑</button>
+                  <button id="btnRightRefresh" class="mini-btn nc-mini-btn" title="Refresh Right Pane (Ctrl+R)">↻</button>
+                  <button id="btnRightSync" class="mini-btn nc-mini-btn" title="Match Left Pane to Right Pane">=</button>
                   <div class="pane-quick-btns">
-                    <button id="btnCopyToLeft" class="mini-btn" title="Copy selected items to Left Pane">← Copy</button>
-                    <button id="btnMoveToLeft" class="mini-btn" title="Move selected items to Left Pane">← Move</button>
+                    <button id="btnCopyToLeft" class="mini-btn" title="Copy selected/focused to Left Pane (F5)">← Copy</button>
+                    <button id="btnMoveToLeft" class="mini-btn" title="Move selected/focused to Left Pane (F6)">← Move</button>
                   </div>
                 </div>
                 <div id="rightBreadcrumbs" class="pane-breadcrumbs"></div>
-                <div id="rightFileCanvas" class="file-canvas">
-                  <div id="rightFileListContainer" class="file-grid"></div>
+                <div class="pane-body-row">
+                  <aside id="rightFolderTreePane" class="tree-pane hidden" aria-label="Right Folder Tree">
+                    <div class="tree-pane-header">
+                      <select id="rightTreeDriveSelect" class="select-ctrl tree-drive-select" title="Choose drive for Right Tree"></select>
+                      <button id="btnRefreshRightTree" class="mini-btn" title="Refresh Right Folder Tree">↻</button>
+                      <button id="btnCloseRightTree" class="mini-btn" title="Collapse Right Folder Tree">✕</button>
+                    </div>
+                    <div id="rightFolderTreeContent" class="tree-content"></div>
+                  </aside>
+                  <div id="rightFileCanvas" class="file-canvas">
+                    <div id="rightFileListContainer" class="file-grid"></div>
+                  </div>
+                </div>
+                <div id="paneRightFooter" class="pane-nc-footer twin-only">
+                  <span class="nc-foot-focus">—</span>
+                  <span class="nc-foot-summary">—</span>
                 </div>
               </div>
             </div>
+          </div>
+
+          <!-- Classic Norton Commander Function Key Bar (shown in Twin Pane mode) -->
+          <div id="ncFnBar" class="nc-fn-bar hidden" role="toolbar" aria-label="Commander Function Keys">
+            <button type="button" class="nc-fn-btn" data-nc-fn="f3" title="View focused file (F3)"><span class="nc-fn-num">F3</span><span class="nc-fn-lbl">View</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f4" title="Edit / Open focused file (F4)"><span class="nc-fn-num">F4</span><span class="nc-fn-lbl">Edit</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f5" title="Copy to opposite pane (F5)"><span class="nc-fn-num">F5</span><span class="nc-fn-lbl">Copy</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f6" title="Move to opposite pane (F6) / Rename (Shift+F6)"><span class="nc-fn-num">F6</span><span class="nc-fn-lbl">RenMov</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f7" title="Create folder in active pane (F7)"><span class="nc-fn-num">F7</span><span class="nc-fn-lbl">MkDir</span></button>
+            <button type="button" class="nc-fn-btn nc-fn-danger" data-nc-fn="f8" title="Delete selected/focused item(s) (F8)"><span class="nc-fn-num">F8</span><span class="nc-fn-lbl">Delete</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f9" title="Swap Left and Right panes (F9 / Ctrl+U)"><span class="nc-fn-num">F9</span><span class="nc-fn-lbl">Swap</span></button>
+            <button type="button" class="nc-fn-btn" data-nc-fn="f10" title="Exit Twin Commander mode (F10)"><span class="nc-fn-num">F10</span><span class="nc-fn-lbl">Quit</span></button>
+            <button type="button" id="btnNcStyleToggle" class="nc-fn-btn nc-style-btn" title="Switch Classic NC Blue / Match App Theme"><span class="nc-fn-num">★</span><span class="nc-fn-lbl" id="ncStyleToggleLbl">NC Blue</span></button>
           </div>
         </section>
 
@@ -1023,6 +1069,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261208f"></script>
+  <script src="/static/app.js?v=20261208j"></script>
 </body>
 </html>

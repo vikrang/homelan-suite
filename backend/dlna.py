@@ -20,10 +20,18 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape as xml_escape
 
 from .config import DATA_DIR, get_all_active_ipv4_interfaces, state_manager
+from .cover_fetcher import get_cached_artist_art_path, get_custom_or_cached_art_path, normalize_art_key
 from .files import AUDIO_EXTS, IMAGE_EXTS, SEARCH_SKIP_DIRS, VIDEO_EXTS, classify_file
 from .media_tags import clear_art_cache, extract_audio_metadata, extract_embedded_art, find_folder_cover
 
 DLNA_META_CACHE_FILE = DATA_DIR / "dlna_meta_cache.json"
+
+_COMPILATION_DIR_NAMES = {
+    "80s", "90s", "1990-2003", "2003-2008", "2008 onwards",
+    "new songs 2010", "rajini hits", "hariharan", "gaana",
+    "bgms", "dramas", "hindi", "misc music", "movie songs",
+    "collections", "compilations", "favorites", "favourites", "music",
+}
 
 SSDP_MCAST_GRP = "239.255.255.250"
 SSDP_PORT = 1900
@@ -402,6 +410,9 @@ class MediaLibraryIndex:
 
                     entries.sort(key=lambda e: e.name.lower())
                     sub_dirs: list[tuple[Path, str]] = []
+                    audio_batch: list[tuple[os.DirEntry[str], os.stat_result, str, dict[str, Any]]] = []
+                    other_batch: list[tuple[os.DirEntry[str], os.stat_result, str, str]] = []
+
                     for entry in entries:
                         name_low = entry.name.lower()
                         if name_low.startswith("."):
@@ -432,14 +443,8 @@ class MediaLibraryIndex:
                         if mtype == "audio" and cat != "audio":
                             continue
 
-                        entry_path = Path(entry.path)
-                        entry_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
-                        item_id = _short_id("itm", f"{lib_id}/{entry_rel}")
-
-                        folder_art_id, folder_art_mime = _get_folder_art(curr_dir, lib_path)
-                        art_id, art_mime = folder_art_id, folder_art_mime
-
                         if cat == "audio":
+                            entry_path = Path(entry.path)
                             cache_key = str(entry_path)
                             mtime_i = int(st.st_mtime)
                             cached_rec = meta_cache.get(cache_key)
@@ -454,35 +459,79 @@ class MediaLibraryIndex:
                                 meta = extract_audio_metadata(entry_path, lib_path)
                                 cache_dirty = True
                             new_meta_cache[cache_key] = {"s": st.st_size, "m": mtime_i, "d": meta}
-                            if meta.get("has_embedded_art"):
-                                art_id, art_mime = _register_embedded_art(entry_path, meta.get("art_mime", ""))
-                            item = MediaItem(
-                                item_id=item_id,
-                                lib_id=lib_id,
-                                lib_name=lib_name,
-                                path=entry_path,
-                                rel_path=entry_rel,
-                                folder_rel=rel_dir,
-                                name=entry.name,
-                                category="audio",
-                                mime=mime,
-                                size=st.st_size,
-                                mtime=st.st_mtime,
-                                title=meta["title"],
-                                artist=meta["artist"],
-                                album_artist=meta["album_artist"],
-                                album=meta["album"],
-                                genre=meta["genre"],
-                                year=meta["year"],
-                                track_num=meta["track_num"],
-                                disc_num=meta["disc_num"],
-                                duration_sec=meta["duration_sec"],
-                                art_id=art_id,
-                                art_mime=art_mime,
-                            )
-                            audio_items.append(item)
-                            lib_has_audio = True
-                        elif cat == "video":
+                            audio_batch.append((entry, st, mime, meta))
+                        else:
+                            other_batch.append((entry, st, cat, mime))
+
+                    folder_art_id, folder_art_mime = _get_folder_art(curr_dir, lib_path)
+
+                    # Detect multi-album compilation folders (e.g. 2003-2008, Rajini hits, 1990-2003):
+                    # NEVER stamp a compilation folder's generic Folder.jpg onto unrelated albums inside it!
+                    distinct_dir_albums = {
+                        m["album"].strip().lower()
+                        for _, _, _, m in audio_batch
+                        if m.get("album") and m["album"].strip().lower() not in ("", "unknown album")
+                    }
+                    is_multi_album_dir = (
+                        curr_dir == lib_path
+                        or curr_dir.name.lower() in _COMPILATION_DIR_NAMES
+                        or len(distinct_dir_albums) >= 2
+                    )
+
+                    for entry, st, mime, meta in audio_batch:
+                        entry_path = Path(entry.path)
+                        entry_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                        item_id = _short_id("itm", f"{lib_id}/{entry_rel}")
+
+                        art_id, art_mime = "", ""
+                        alb_title = (meta.get("album") or "").strip()
+                        cached_alb_art = get_custom_or_cached_art_path(alb_title) if alb_title else None
+                        if cached_alb_art:
+                            art_id, art_mime = _register_file_art(cached_alb_art)
+                        elif meta.get("has_embedded_art"):
+                            art_id, art_mime = _register_embedded_art(entry_path, meta.get("art_mime", ""))
+                        elif not is_multi_album_dir and folder_art_id:
+                            art_id, art_mime = folder_art_id, folder_art_mime
+
+                        item = MediaItem(
+                            item_id=item_id,
+                            lib_id=lib_id,
+                            lib_name=lib_name,
+                            path=entry_path,
+                            rel_path=entry_rel,
+                            folder_rel=rel_dir,
+                            name=entry.name,
+                            category="audio",
+                            mime=mime,
+                            size=st.st_size,
+                            mtime=st.st_mtime,
+                            title=meta["title"],
+                            artist=meta["artist"],
+                            album_artist=meta["album_artist"],
+                            album=meta["album"],
+                            genre=meta["genre"],
+                            year=meta["year"],
+                            track_num=meta["track_num"],
+                            disc_num=meta["disc_num"],
+                            duration_sec=meta["duration_sec"],
+                            art_id=art_id,
+                            art_mime=art_mime,
+                        )
+                        audio_items.append(item)
+                        lib_has_audio = True
+                        items[item_id] = item
+                        dnode = _ensure_dir_node(rel_dir)
+                        dnode.children_items.append(item_id)
+                        if not dnode.art_id and item.art_id:
+                            dnode.art_id = item.art_id
+                            dnode.art_mime = item.art_mime
+
+                    for entry, st, cat, mime in other_batch:
+                        entry_path = Path(entry.path)
+                        entry_rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+                        item_id = _short_id("itm", f"{lib_id}/{entry_rel}")
+
+                        if cat == "video":
                             item = MediaItem(
                                 item_id=item_id,
                                 lib_id=lib_id,
@@ -497,13 +546,12 @@ class MediaLibraryIndex:
                                 mtime=st.st_mtime,
                                 title=entry_path.stem,
                                 album=curr_dir.name if rel_dir else lib_name,
-                                art_id=art_id,
-                                art_mime=art_mime,
+                                art_id=folder_art_id,
+                                art_mime=folder_art_mime,
                             )
                             video_items.append(item)
                             lib_has_video = True
                         else:
-                            # For photo items, the photo itself is its own thumbnail/art
                             img_aid, img_amime = _register_file_art(entry_path)
                             item = MediaItem(
                                 item_id=item_id,
@@ -548,7 +596,10 @@ class MediaLibraryIndex:
                             items[iid].name.lower(),
                         )
                     )
-                    if not dn.art_id:
+                    custom_dir_art = get_custom_or_cached_art_path(container_id=dn.container_id)
+                    if custom_dir_art:
+                        dn.art_id, dn.art_mime = _register_file_art(custom_dir_art)
+                    elif not dn.art_id:
                         f_art, f_mime = _get_folder_art(lib_path / r if r else lib_path, lib_path)
                         if f_art:
                             dn.art_id, dn.art_mime = f_art, f_mime
@@ -593,7 +644,11 @@ class MediaLibraryIndex:
                     key=lambda x: (x.disc_num or 999, x.track_num or 9999, x.title.lower()),
                 )
                 cid = _short_id("malb", alb_name.lower())
-                first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
+                custom_or_cached = get_custom_or_cached_art_path(alb_name, container_id=cid)
+                if custom_or_cached:
+                    first_art = _register_file_art(custom_or_cached)
+                else:
+                    first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
                 artists_in_alb = {t.artist for t in tracks if t.artist and t.artist != "Unknown Artist"}
                 alb_artist = next(iter(artists_in_alb)) if len(artists_in_alb) == 1 else (
                     "Various Artists" if len(artists_in_alb) > 1 else tracks[0].artist
@@ -617,7 +672,11 @@ class MediaLibraryIndex:
             for artist_name in sorted(artists_map.keys(), key=lambda s: s.lower()):
                 tracks = artists_map[artist_name]
                 cid = _short_id("mart", artist_name.lower())
-                first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
+                custom_artist_art = get_custom_or_cached_art_path(container_id=cid) or get_cached_artist_art_path(artist_name)
+                if custom_artist_art:
+                    first_art = _register_file_art(custom_artist_art)
+                else:
+                    first_art = next(((t.art_id, t.art_mime) for t in tracks if t.art_id), ("", ""))
                 by_alb: dict[str, list[MediaItem]] = {}
                 for t in tracks:
                     by_alb.setdefault(t.album or "Unknown Album", []).append(t)
@@ -639,7 +698,11 @@ class MediaLibraryIndex:
                             key=lambda x: (x.disc_num or 999, x.track_num or 9999, x.title.lower()),
                         )
                         sub_cid = _short_id("maa", f"{artist_name.lower()}::{alb_name.lower()}")
-                        sub_art = next(((t.art_id, t.art_mime) for t in atracks if t.art_id), first_art)
+                        sub_cached = get_custom_or_cached_art_path(alb_name, container_id=sub_cid)
+                        if sub_cached:
+                            sub_art = _register_file_art(sub_cached)
+                        else:
+                            sub_art = next(((t.art_id, t.art_mime) for t in atracks if t.art_id), ("", ""))
                         sub_node = ContainerNode(
                             container_id=sub_cid,
                             parent_id=cid,
@@ -778,6 +841,46 @@ class MediaLibraryIndex:
         if kind == "embedded":
             return extract_embedded_art(path)
         return None
+
+    def update_container_art(
+        self,
+        container_id: str = "",
+        album_title: str = "",
+        img_path: Path | None = None,
+        mime: str = "image/jpeg",
+    ) -> tuple[str, str]:
+        """Update album/artist/folder cover art live in memory without requiring a full rescan."""
+        with self._lock:
+            art_id = ""
+            art_mime = ""
+            if img_path is not None and img_path.is_file():
+                art_mime = mime if mime and mime.startswith("image/") else "image/jpeg"
+                art_id = _short_id("artf", f"{img_path}:{time.time_ns()}")
+                self._art_sources[art_id] = ("file", img_path, art_mime)
+
+            norm_title = normalize_art_key(album_title) if album_title else ""
+            if container_id and container_id in self._containers:
+                c = self._containers[container_id]
+                c.art_id = art_id
+                c.art_mime = art_mime
+                for iid in c.children_items:
+                    it = self._items.get(iid)
+                    if it and it.category == "audio":
+                        it.art_id = art_id
+                        it.art_mime = art_mime
+
+            if norm_title:
+                for c in self._containers.values():
+                    if c.upnp_class == "object.container.album.musicAlbum" and normalize_art_key(c.title) == norm_title:
+                        c.art_id = art_id
+                        c.art_mime = art_mime
+                for it in self._items.values():
+                    if it.category == "audio" and normalize_art_key(it.album) == norm_title:
+                        it.art_id = art_id
+                        it.art_mime = art_mime
+
+            self._system_update_id += 1
+            return art_id, art_mime
 
     def child_count(self, node: ContainerNode) -> int:
         return len(node.children_containers) + len(node.children_items)

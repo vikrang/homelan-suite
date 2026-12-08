@@ -21,17 +21,24 @@
     searchQuery: "",
     viewMode: localStorage.getItem("hl_viewMode") || "grid",
     showTree: localStorage.getItem("hl_showTree") === "1",
+    showRightTree: localStorage.getItem("hl_showRightTree") === "1",
     twinPane: localStorage.getItem("hl_twinPane") === "1",
+    ncStyle: localStorage.getItem("hl_ncStyle") || "classic",
     activePane: "left",
+    leftCursor: 0,
     treeRootId: "",
     treeExpanded: new Set([""]),
     treeChildren: new Map(),
+    rightTreeRootId: "",
+    rightTreeExpanded: new Set([""]),
+    rightTreeChildren: new Map(),
     rightPane: {
       rootId: "",
       relPath: "",
       breadcrumbs: [],
       items: [],
       selected: new Set(),
+      cursor: 0,
     },
     previewCurrentItem: null,
     sortBy: "name",
@@ -170,16 +177,34 @@
   }
 
   function applyTheme(theme) {
-    const t = theme === "dark" ? "dark" : "light";
+    const t = theme === "light" ? "light" : theme === "dark" ? "dark" : "nc";
     document.documentElement.setAttribute("data-theme", t);
+    localStorage.setItem("hl_theme_v2", t);
     localStorage.setItem("hl_theme", t);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute("content", t === "nc" ? "#0a1e42" : t === "dark" ? "#1c2028" : "#4e6b88");
+    }
+    const ncIco = $("#themeIconNc");
     const sun = $("#themeIconSun");
     const moon = $("#themeIconMoon");
-    if (sun && moon) {
-      // Show Moon in light mode (click to switch to dark), Sun in dark mode (click to switch to light)
-      sun.classList.toggle("hidden", t === "light");
-      moon.classList.toggle("hidden", t === "dark");
+    const btn = $("#btnThemeToggle");
+    if (ncIco && sun && moon) {
+      ncIco.classList.toggle("hidden", t !== "nc");
+      moon.classList.toggle("hidden", t !== "dark");
+      sun.classList.toggle("hidden", t !== "light");
     }
+    if (btn) {
+      const label = t === "nc" ? "NC Blue" : t === "dark" ? "Soft Dark" : "Light";
+      btn.title = `Theme: ${label} (click to switch NC / Dark / Light)`;
+    }
+    applyNcStyle();
+  }
+
+  function cycleTheme() {
+    const curr = document.documentElement.getAttribute("data-theme") || "nc";
+    const next = curr === "nc" ? "dark" : curr === "dark" ? "light" : "nc";
+    applyTheme(next);
   }
 
   function iconForCategory(cat, isDir, size = 34, ext = "") {
@@ -352,6 +377,7 @@
       }
       renderSidebarDrives();
       renderDrivesPage();
+      populateLeftDriveSelect();
       populateRightDriveSelect();
       if (state.activeRootId) {
         await loadDirectory(state.activeRootId, state.currentRelPath);
@@ -415,6 +441,7 @@
       state.currentRootPath = data.root_path || "";
       state.currentFullPath = data.full_path || "";
       state.lastSelectedRel = null;
+      state.leftCursor = 0;
       state.breadcrumbs = data.breadcrumbs || [];
       state.items = data.items || [];
       renderBreadcrumbs();
@@ -448,6 +475,8 @@
       const drv = await apiFetch("/drives");
       state.drives = drv.drives || [];
       renderSidebarDrives();
+      populateLeftDriveSelect();
+      populateRightDriveSelect();
     }
     await loadDirectory(entry.rootId, entry.relPath, { pushHistory: false });
   }
@@ -476,6 +505,7 @@
       const data = await apiFetch(`/files/search?${params.toString()}`);
       state.items = data.results || [];
       renderBreadcrumbs();
+      renderLeftBreadcrumbs();
       renderFileList();
     } catch (e) {
       toast(`Search failed: ${e.message}`, "error");
@@ -593,7 +623,11 @@
           await loadMediaHub();
         } else {
           switchView("files");
-          await loadDirectory(rid, "");
+          if (state.twinPane && state.activePane === "right") {
+            await loadRightPane(rid, "");
+          } else {
+            await loadDirectory(rid, "");
+          }
         }
         setMobileSidebar(false);
       });
@@ -751,6 +785,10 @@
   }
 
   function renderFileList() {
+    if (state.twinPane) {
+      renderNcPane("left");
+      return;
+    }
     const container = $("#fileListContainer");
     const items = sortedItems();
 
@@ -2325,20 +2363,24 @@
     });
   }
 
-  function promptDeleteItems(relPaths, singleLabel = "") {
+  function promptDeleteItems(relPaths, singleLabel = "", pane = "left") {
     if (!relPaths || !relPaths.length) return;
+    const isRight = pane === "right";
+    const targetRootId = isRight ? state.rightPane.rootId : state.activeRootId;
     const summary = relPaths.length === 1
       ? `<strong>${esc(singleLabel || relPaths[0])}</strong>`
       : `<strong>${relPaths.length} selected items</strong>`;
+    const paneTag = state.twinPane ? ` from ${isRight ? "Right" : "Left"} Pane` : "";
     openDialog("Confirm Permanent Delete", `
       <form id="formConfirmDelete" class="form-stack">
-        <p class="muted">Permanently delete ${summary}? This cannot be undone.</p>
+        <p class="muted">Permanently delete ${summary}${paneTag}? This cannot be undone.</p>
         <div class="card-actions" style="justify-content:flex-end;">
           <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
           <button type="submit" id="btnConfirmDeleteSubmit" class="btn btn-danger">Delete Permanently</button>
         </div>
       </form>`);
     $("#dialogBody [data-close='dialogModal']").addEventListener("click", () => closeModal("dialogModal"));
+    $("#btnConfirmDeleteSubmit")?.focus();
     $("#formConfirmDelete").addEventListener("submit", async (e) => {
       e.preventDefault();
       const submitBtn = $("#btnConfirmDeleteSubmit");
@@ -2348,7 +2390,7 @@
         const res = await apiFetch("/files/delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ root_id: state.activeRootId, rel_paths: relPaths }),
+          body: JSON.stringify({ root_id: targetRootId, rel_paths: relPaths }),
         });
         closeModal("dialogModal");
         const delCount = Number(res.deleted || 0);
@@ -2364,18 +2406,31 @@
         closeModal("dialogModal");
         toast(`Delete failed: ${err.message}`, "error");
       } finally {
-        state.selected.clear();
-        updateSelectionBar();
-        if (state.searchMode && state.searchQuery) {
-          await runSearch(state.searchQuery);
+        if (isRight) {
+          state.rightPane.selected.clear();
+          await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          if (state.rightPane.rootId === state.activeRootId) {
+            await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          }
         } else {
-          await loadDirectory(state.activeRootId, state.currentRelPath);
+          state.selected.clear();
+          updateSelectionBar();
+          if (state.searchMode && state.searchQuery) {
+            await runSearch(state.searchQuery);
+          } else {
+            await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          }
+          if (state.twinPane && state.rightPane.rootId === state.activeRootId) {
+            await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          }
         }
       }
     });
   }
 
-  function promptRename(relPath, currentName) {
+  function promptRename(relPath, currentName, pane = "left") {
+    const isRight = pane === "right";
+    const targetRootId = isRight ? state.rightPane.rootId : state.activeRootId;
     openDialog("Rename Item", `
       <form id="formRename" class="form-stack">
         <label>New Name
@@ -2390,11 +2445,21 @@
         await apiFetch("/files/rename", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ root_id: state.activeRootId, rel_path: relPath, new_name: $("#renameInput").value }),
+          body: JSON.stringify({ root_id: targetRootId, rel_path: relPath, new_name: $("#renameInput").value }),
         });
         closeModal("dialogModal");
         toast("Renamed successfully", "success");
-        await loadDirectory(state.activeRootId, state.currentRelPath);
+        if (isRight) {
+          await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          if (state.rightPane.rootId === state.activeRootId) {
+            await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          }
+        } else {
+          await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          if (state.twinPane && state.rightPane.rootId === state.activeRootId) {
+            await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          }
+        }
       } catch (err) {
         toast(err.message, "error");
       }
@@ -2484,12 +2549,14 @@
   function syncSelectionClasses() {
     document.querySelectorAll("#fileListContainer .file-card, #fileListContainer tbody tr").forEach((el) => {
       const rel = el.dataset.rel;
-      if (!rel) return;
+      if (!rel || rel === "__parent__") return;
       const isSel = state.selected.has(rel);
       el.classList.toggle("selected", isSel);
-      const cb = el.querySelector(".row-check");
+      el.classList.toggle("nc-marked", isSel);
+      const cb = el.querySelector(".row-check, .nc-check");
       if (cb) cb.checked = isSel;
     });
+    if (state.twinPane) updateNcFooter("left");
   }
 
   function buildItemFullPath(relPath) {
@@ -2592,8 +2659,13 @@
     }
   }
 
-  function openNewFolderDialog() {
-    openDialog("Create New Folder", `
+  function openNewFolderDialog(pane = null) {
+    const activePane = pane || (state.twinPane ? state.activePane : "left");
+    const isRight = activePane === "right";
+    const targetRootId = isRight ? state.rightPane.rootId : state.activeRootId;
+    const targetRelPath = isRight ? state.rightPane.relPath : state.currentRelPath;
+    const title = state.twinPane ? `Create Folder (${isRight ? "Right" : "Left"} Pane)` : "Create New Folder";
+    openDialog(title, `
       <form id="formMkdir" class="form-stack">
         <label>Folder Name
           <input id="mkdirInput" type="text" placeholder="New Folder" required />
@@ -2607,11 +2679,21 @@
         await apiFetch("/files/mkdir", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ root_id: state.activeRootId, rel_path: state.currentRelPath, name: $("#mkdirInput").value }),
+          body: JSON.stringify({ root_id: targetRootId, rel_path: targetRelPath, name: $("#mkdirInput").value }),
         });
         closeModal("dialogModal");
         toast("Folder created", "success");
-        await loadDirectory(state.activeRootId, state.currentRelPath);
+        if (isRight) {
+          await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          if (state.rightPane.rootId === state.activeRootId && state.rightPane.relPath === state.currentRelPath) {
+            await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          }
+        } else {
+          await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+          if (state.twinPane && state.rightPane.rootId === state.activeRootId && state.rightPane.relPath === state.currentRelPath) {
+            await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          }
+        }
       } catch (err) {
         toast(err.message, "error");
       }
@@ -2855,16 +2937,34 @@
     }
   }
 
-  // ==================== Modern Folder Tree Pane ====================
+  // ==================== Independent Collapsible Folder Trees (Left & Right) ====================
   function updateLeftPaneHeader() {
-    const lbl = $("#paneLeftPath");
-    if (!lbl) return;
-    const drive = state.drives.find((d) => d.id === state.activeRootId);
-    const rootName = drive ? drive.name : state.activeRootId;
-    lbl.textContent = state.currentRelPath ? `${rootName} / ${state.currentRelPath}` : rootName || "—";
+    populateLeftDriveSelect();
+    renderLeftBreadcrumbs();
   }
 
-  async function loadTreeChildren(rootId, relPath) {
+  function getTreeState(pane) {
+    const isRight = pane === "right";
+    return {
+      isRight,
+      pane: isRight ? "right" : "left",
+      visible: isRight ? state.showRightTree : state.showTree,
+      rootId: isRight ? state.rightPane.rootId : state.activeRootId,
+      relPath: isRight ? state.rightPane.relPath : state.currentRelPath,
+      getTreeRoot: () => (isRight ? state.rightTreeRootId : state.treeRootId),
+      setTreeRoot: (v) => { if (isRight) state.rightTreeRootId = v; else state.treeRootId = v; },
+      getExpanded: () => (isRight ? state.rightTreeExpanded : state.treeExpanded),
+      setExpanded: (s) => { if (isRight) state.rightTreeExpanded = s; else state.treeExpanded = s; },
+      childrenMap: isRight ? state.rightTreeChildren : state.treeChildren,
+      paneEl: isRight ? $("#rightFolderTreePane") : $("#folderTreePane"),
+      contentEl: isRight ? $("#rightFolderTreeContent") : $("#folderTreeContent"),
+      driveSelectEl: isRight ? $("#rightTreeDriveSelect") : $("#leftTreeDriveSelect"),
+      toggleBtnEl: isRight ? $("#btnRightTree") : $("#btnLeftTree"),
+    };
+  }
+
+  async function loadTreeChildren(pane, rootId, relPath) {
+    const ts = getTreeState(pane);
     const key = `${rootId}::${relPath}`;
     try {
       const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
@@ -2872,28 +2972,25 @@
       const dirs = (data.items || [])
         .filter((x) => x.is_dir)
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
-      state.treeChildren.set(key, dirs);
+      ts.childrenMap.set(key, dirs);
     } catch {
-      state.treeChildren.set(key, []);
+      ts.childrenMap.set(key, []);
     }
   }
 
-  async function syncTreeForActiveDrive(forceRefresh = false) {
-    if (!state.showTree || !state.activeRootId) return;
-    const rootId = state.activePane === "right" && state.twinPane && state.rightPane.rootId
-      ? state.rightPane.rootId
-      : state.activeRootId;
-    const curPath = state.activePane === "right" && state.twinPane && state.rightPane.rootId
-      ? state.rightPane.relPath
-      : state.currentRelPath;
+  async function syncPaneTree(pane = "left", forceRefresh = false) {
+    const ts = getTreeState(pane);
+    if (!ts.visible || !ts.rootId) return;
+    const rootId = ts.rootId;
+    const curPath = ts.relPath;
 
-    if (forceRefresh || state.treeRootId !== rootId) {
-      state.treeRootId = rootId;
-      state.treeExpanded = new Set([""]);
-      state.treeChildren.clear();
+    if (forceRefresh || ts.getTreeRoot() !== rootId) {
+      ts.setTreeRoot(rootId);
+      ts.setExpanded(new Set([""]));
+      ts.childrenMap.clear();
     }
 
-    // Ensure root and all ancestor folders of curPath are expanded & loaded
+    const expanded = ts.getExpanded();
     const ancestors = [""];
     if (curPath) {
       let acc = "";
@@ -2903,46 +3000,51 @@
       }
     }
     for (const anc of ancestors) {
-      state.treeExpanded.add(anc);
+      expanded.add(anc);
       const key = `${rootId}::${anc}`;
-      if (!state.treeChildren.has(key)) {
-        await loadTreeChildren(rootId, anc);
+      if (!ts.childrenMap.has(key)) {
+        await loadTreeChildren(pane, rootId, anc);
       }
     }
-    renderFolderTree();
+    renderPaneTree(pane);
   }
 
-  function renderFolderTree() {
-    const content = $("#folderTreeContent");
-    const titleEl = $("#treeRootLabel");
+  async function syncTreeForActiveDrive(forceRefresh = false) {
+    if (state.showTree) await syncPaneTree("left", forceRefresh);
+    if (state.twinPane && state.showRightTree) await syncPaneTree("right", forceRefresh);
+  }
+
+  function renderPaneTree(pane = "left") {
+    const ts = getTreeState(pane);
+    const content = ts.contentEl;
     if (!content) return;
-    const rootId = state.treeRootId || state.activeRootId;
+    const rootId = ts.getTreeRoot() || ts.rootId;
+    if (ts.driveSelectEl && rootId && ts.driveSelectEl.value !== rootId) {
+      ts.driveSelectEl.value = rootId;
+    }
     if (!rootId) {
       content.innerHTML = `<div class="muted" style="padding:8px;">No drive selected</div>`;
       return;
     }
     const drive = state.drives.find((d) => d.id === rootId);
-    if (titleEl) titleEl.textContent = drive ? drive.name : "Folder Tree";
-
-    const activePath = state.activePane === "right" && state.twinPane && state.rightPane.rootId === rootId
-      ? state.rightPane.relPath
-      : (state.activeRootId === rootId ? state.currentRelPath : "__none__");
+    const activePath = ts.rootId === rootId ? ts.relPath : "__none__";
+    const expandedSet = ts.getExpanded();
 
     const renderBranch = (relPath, depth) => {
       const key = `${rootId}::${relPath}`;
-      const children = state.treeChildren.get(key) || [];
+      const children = ts.childrenMap.get(key) || [];
       if (!children.length) return "";
       return children
         .map((dir) => {
-          const expanded = state.treeExpanded.has(dir.rel_path);
+          const expanded = expandedSet.has(dir.rel_path);
           const isAct = activePath === dir.rel_path;
-          const padLeft = 6 + depth * 14;
+          const padLeft = 4 + depth * 12;
           const subHtml = expanded ? renderBranch(dir.rel_path, depth + 1) : "";
           return `
             <div class="tree-node">
               <div class="tree-row ${isAct ? "active" : ""}" style="padding-left:${padLeft}px;" data-tree-open="${esc(dir.rel_path)}">
                 <button type="button" class="tree-toggle" data-tree-toggle="${esc(dir.rel_path)}" title="${expanded ? "Collapse" : "Expand"}">${expanded ? "▾" : "▸"}</button>
-                ${iconForCategory("folder", true, 15)}
+                ${iconForCategory("folder", true, 14)}
                 <span class="tree-label" title="${esc(dir.name)}">${esc(dir.name)}</span>
               </div>
               ${subHtml ? `<div class="tree-children">${subHtml}</div>` : ""}
@@ -2965,49 +3067,103 @@
     content.querySelectorAll("[data-tree-toggle]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
+        setActivePane(pane);
         const rp = btn.dataset.treeToggle;
-        if (state.treeExpanded.has(rp)) {
-          state.treeExpanded.delete(rp);
+        if (expandedSet.has(rp)) {
+          expandedSet.delete(rp);
         } else {
-          state.treeExpanded.add(rp);
+          expandedSet.add(rp);
           const key = `${rootId}::${rp}`;
-          if (!state.treeChildren.has(key)) {
-            await loadTreeChildren(rootId, rp);
+          if (!ts.childrenMap.has(key)) {
+            await loadTreeChildren(pane, rootId, rp);
           }
         }
-        renderFolderTree();
+        renderPaneTree(pane);
       });
     });
 
     content.querySelectorAll("[data-tree-open]").forEach((row) => {
       row.addEventListener("click", async () => {
+        setActivePane(pane);
         const rp = row.dataset.treeOpen;
-        if (state.twinPane && state.activePane === "right") {
+        if (ts.isRight) {
           await loadRightPane(rootId, rp);
         } else {
           await loadDirectory(rootId, rp);
         }
-        if (!state.treeExpanded.has(rp)) {
-          state.treeExpanded.add(rp);
+        if (!expandedSet.has(rp)) {
+          expandedSet.add(rp);
           const key = `${rootId}::${rp}`;
-          if (!state.treeChildren.has(key)) {
-            await loadTreeChildren(rootId, rp);
+          if (!ts.childrenMap.has(key)) {
+            await loadTreeChildren(pane, rootId, rp);
           }
         }
-        renderFolderTree();
+        renderPaneTree(pane);
       });
     });
   }
 
-  function setTreeVisible(show) {
-    state.showTree = !!show;
-    localStorage.setItem("hl_showTree", state.showTree ? "1" : "0");
-    $("#folderTreePane")?.classList.toggle("hidden", !state.showTree);
-    $("#btnToggleTree")?.classList.toggle("active", state.showTree);
-    if (state.showTree) syncTreeForActiveDrive();
+  function syncToolbarTreeBtn() {
+    const anyOpen = state.twinPane ? (state.showTree || state.showRightTree) : state.showTree;
+    $("#btnToggleTree")?.classList.toggle("active", anyOpen);
+    $("#btnLeftTree")?.classList.toggle("active", state.showTree);
+    $("#btnRightTree")?.classList.toggle("active", state.showRightTree);
   }
 
-  // ==================== Twin Pane (Dual-Pane File Explorer) ====================
+  function setPaneTreeVisible(pane, show) {
+    const isRight = pane === "right";
+    if (isRight) {
+      state.showRightTree = !!show;
+      localStorage.setItem("hl_showRightTree", state.showRightTree ? "1" : "0");
+      $("#rightFolderTreePane")?.classList.toggle("hidden", !state.showRightTree);
+      if (state.showRightTree) syncPaneTree("right");
+    } else {
+      state.showTree = !!show;
+      localStorage.setItem("hl_showTree", state.showTree ? "1" : "0");
+      $("#folderTreePane")?.classList.toggle("hidden", !state.showTree);
+      if (state.showTree) syncPaneTree("left");
+    }
+    syncToolbarTreeBtn();
+  }
+
+  function setTreeVisible(show) {
+    setPaneTreeVisible("left", show);
+  }
+
+  // ==================== Twin Pane (Norton Commander Dual-Pane Explorer) ====================
+  function formatNcDate(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      const mon = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return `${mon}-${day} ${hh}:${mm}`;
+    } catch {
+      return "";
+    }
+  }
+
+  function formatDriveOptionLabel(d) {
+    if (!d) return "";
+    if (d.total && d.free != null && d.kind !== "android") {
+      return `${d.name} • ${formatBytes(d.free)} free`;
+    }
+    return d.name;
+  }
+
+  function applyNcStyle() {
+    const theme = document.documentElement.getAttribute("data-theme") || "nc";
+    const viewFiles = $("#view-files");
+    if (viewFiles) {
+      viewFiles.classList.toggle("is-nc-twin", state.twinPane);
+      viewFiles.classList.toggle("nc-app-theme", theme !== "nc");
+    }
+    const lbl = $("#ncStyleToggleLbl");
+    if (lbl) lbl.textContent = theme === "nc" ? "NC Blue" : theme === "dark" ? "Soft Dark" : "Light";
+  }
+
   function setActivePane(pane) {
     state.activePane = pane === "right" ? "right" : "left";
     $("#paneLeft")?.classList.toggle("active-pane", state.activePane === "left");
@@ -3015,56 +3171,78 @@
     if (state.showTree) syncTreeForActiveDrive();
   }
 
-  function populateRightDriveSelect() {
-    const sel = $("#rightDriveSelect");
-    if (!sel) return;
+  function populateLeftDriveSelect() {
     const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
-    sel.innerHTML = mountedDrives
+    const html = mountedDrives
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === state.activeRootId ? "selected" : ""}>${esc(formatDriveOptionLabel(d))}</option>`)
+      .join("");
+    const treeHtml = mountedDrives
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === state.activeRootId ? "selected" : ""}>${esc(d.name)}</option>`)
+      .join("");
+    const sel = $("#leftDriveSelect");
+    if (sel) {
+      sel.innerHTML = html;
+      if (state.activeRootId && sel.value !== state.activeRootId) sel.value = state.activeRootId;
+    }
+    const tsel = $("#leftTreeDriveSelect");
+    if (tsel) {
+      tsel.innerHTML = treeHtml;
+      if (state.activeRootId && tsel.value !== state.activeRootId) tsel.value = state.activeRootId;
+    }
+  }
+
+  function populateRightDriveSelect() {
+    const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
+    const html = mountedDrives
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === state.rightPane.rootId ? "selected" : ""}>${esc(formatDriveOptionLabel(d))}</option>`)
+      .join("");
+    const treeHtml = mountedDrives
       .map((d) => `<option value="${esc(d.id)}" ${d.id === state.rightPane.rootId ? "selected" : ""}>${esc(d.name)}</option>`)
       .join("");
-  }
-
-  async function ensureRightPaneLoaded() {
-    const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
-    if (!mountedDrives.length) return;
-    if (!state.rightPane.rootId || !mountedDrives.some((d) => d.id === state.rightPane.rootId)) {
-      const alt = mountedDrives.find((d) => d.id !== state.activeRootId) || mountedDrives[0];
-      state.rightPane.rootId = alt.id;
-      state.rightPane.relPath = "";
-    }
-    populateRightDriveSelect();
-    await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
-  }
-
-  async function loadRightPane(rootId, relPath = "") {
-    if (!rootId) return;
-    state.rightPane.rootId = rootId;
-    state.rightPane.relPath = relPath;
-    state.rightPane.selected.clear();
     const sel = $("#rightDriveSelect");
-    if (sel && sel.value !== rootId) sel.value = rootId;
-    try {
-      const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
-      const data = await apiFetch(`/files/list?${params.toString()}`);
-      state.rightPane.breadcrumbs = data.breadcrumbs || [];
-      state.rightPane.items = data.items || [];
-      renderRightBreadcrumbs();
-      renderRightPaneFiles();
-      if (state.showTree && state.activePane === "right") syncTreeForActiveDrive();
-    } catch (err) {
-      toast(`Right pane error: ${err.message}`, "error");
+    if (sel) {
+      sel.innerHTML = html;
+      if (state.rightPane.rootId && sel.value !== state.rightPane.rootId) sel.value = state.rightPane.rootId;
     }
+    const tsel = $("#rightTreeDriveSelect");
+    if (tsel) {
+      tsel.innerHTML = treeHtml;
+      if (state.rightPane.rootId && tsel.value !== state.rightPane.rootId) tsel.value = state.rightPane.rootId;
+    }
+  }
+
+  function renderLeftBreadcrumbs() {
+    const el = $("#leftBreadcrumbs");
+    if (!el) return;
+    const drv = state.drives.find((d) => d.id === state.activeRootId);
+    const rootLabel = drv ? drv.name : state.activeRootId || "—";
+    let html = `<button class="crumb ${!state.currentRelPath ? "current" : ""}" data-lpath="">${esc(rootLabel)}</button>`;
+    state.breadcrumbs.forEach((b, idx) => {
+      const isLast = idx === state.breadcrumbs.length - 1 && !state.searchMode;
+      html += `<span class="nc-crumb-sep">\\</span><button class="crumb ${isLast ? "current" : ""}" data-lpath="${esc(b.rel_path)}">${esc(b.name)}</button>`;
+    });
+    if (state.searchMode) {
+      html += `<span class="nc-crumb-sep">\\</span><span class="crumb current">Search: "${esc(state.searchQuery)}" (${state.items.length})</span>`;
+    }
+    el.innerHTML = html;
+    el.querySelectorAll("[data-lpath]").forEach((b) => {
+      b.addEventListener("click", () => {
+        setActivePane("left");
+        $("#fileSearchInput").value = "";
+        loadDirectory(state.activeRootId, b.dataset.lpath);
+      });
+    });
   }
 
   function renderRightBreadcrumbs() {
     const el = $("#rightBreadcrumbs");
     if (!el) return;
     const drv = state.drives.find((d) => d.id === state.rightPane.rootId);
-    const rootLabel = drv ? drv.name : state.rightPane.rootId;
+    const rootLabel = drv ? drv.name : state.rightPane.rootId || "—";
     let html = `<button class="crumb ${!state.rightPane.relPath ? "current" : ""}" data-rpath="">${esc(rootLabel)}</button>`;
     state.rightPane.breadcrumbs.forEach((b, idx) => {
       const isLast = idx === state.rightPane.breadcrumbs.length - 1;
-      html += `<span class="muted" style="font-size:0.75rem;">›</span><button class="crumb ${isLast ? "current" : ""}" data-rpath="${esc(b.rel_path)}">${esc(b.name)}</button>`;
+      html += `<span class="nc-crumb-sep">\\</span><button class="crumb ${isLast ? "current" : ""}" data-rpath="${esc(b.rel_path)}">${esc(b.name)}</button>`;
     });
     el.innerHTML = html;
     el.querySelectorAll("[data-rpath]").forEach((b) => {
@@ -3075,12 +3253,33 @@
     });
   }
 
-  function renderRightPaneFiles() {
-    const container = $("#rightFileListContainer");
-    if (!container) return;
-    const items = [...state.rightPane.items];
+  function getNcPaneContext(pane) {
+    const isRight = pane === "right";
+    return {
+      pane: isRight ? "right" : "left",
+      isRight,
+      rootId: isRight ? state.rightPane.rootId : state.activeRootId,
+      relPath: isRight ? state.rightPane.relPath : state.currentRelPath,
+      items: isRight ? state.rightPane.items : state.items,
+      selected: isRight ? state.rightPane.selected : state.selected,
+      cursor: isRight ? state.rightPane.cursor : state.leftCursor,
+      setCursor: (idx) => {
+        if (isRight) state.rightPane.cursor = idx;
+        else state.leftCursor = idx;
+      },
+      container: isRight ? $("#rightFileListContainer") : $("#fileListContainer"),
+      footer: isRight ? $("#paneRightFooter") : $("#paneLeftFooter"),
+      navigate: (rootId, relPath) => isRight
+        ? loadRightPane(rootId, relPath)
+        : loadDirectory(rootId, relPath),
+    };
+  }
+
+  function getNcSortedRows(pane) {
+    const ctx = getNcPaneContext(pane);
+    const arr = [...ctx.items];
     const mult = state.sortDir === "desc" ? -1 : 1;
-    items.sort((a, b) => {
+    arr.sort((a, b) => {
       if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
       let cmp = 0;
       if (state.sortBy === "size") cmp = (a.size || 0) - (b.size || 0);
@@ -3089,172 +3288,524 @@
       else cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
       return cmp * mult;
     });
+    if (ctx.relPath) {
+      arr.unshift({ isParent: true, is_dir: true, name: "..", rel_path: "__parent__", size: 0, modified: "" });
+    }
+    return arr;
+  }
 
-    if (!items.length) {
-      container.className = "file-grid";
-      container.innerHTML = `<div class="empty-state">📂 Empty folder — drag items here or use Copy → / Move →</div>`;
+  function navigatePaneUp(pane) {
+    const ctx = getNcPaneContext(pane);
+    if (!ctx.relPath) return;
+    const parts = ctx.relPath.split("/").filter(Boolean);
+    parts.pop();
+    ctx.navigate(ctx.rootId, parts.join("/"));
+  }
+
+  function updateNcFooter(pane) {
+    const ctx = getNcPaneContext(pane);
+    if (!ctx.footer) return;
+    const rows = getNcSortedRows(pane);
+    const focusEl = ctx.footer.querySelector(".nc-foot-focus");
+    const sumEl = ctx.footer.querySelector(".nc-foot-summary");
+    if (!focusEl || !sumEl) return;
+
+    const selCount = ctx.selected.size;
+    if (selCount > 0) {
+      let selBytes = 0;
+      ctx.items.forEach((it) => {
+        if (ctx.selected.has(it.rel_path) && !it.is_dir) selBytes += it.size || 0;
+      });
+      focusEl.textContent = `★ ${selCount} marked${selBytes ? ` (${formatBytes(selBytes)})` : ""}`;
+      focusEl.classList.add("has-sel");
+    } else {
+      focusEl.classList.remove("has-sel");
+      const cur = rows[ctx.cursor];
+      if (!cur) {
+        focusEl.textContent = "Empty directory";
+      } else if (cur.isParent) {
+        focusEl.textContent = "[..] UP-DIR";
+      } else if (cur.is_dir) {
+        focusEl.textContent = `[${cur.name}]  <DIR>`;
+      } else {
+        focusEl.textContent = `${cur.name}  •  ${formatBytes(cur.size)}`;
+      }
+    }
+
+    const dirs = ctx.items.filter((x) => x.is_dir).length;
+    const files = ctx.items.length - dirs;
+    const totalBytes = ctx.items.reduce((acc, f) => acc + (f.is_dir ? 0 : (f.size || 0)), 0);
+    const drv = state.drives.find((d) => d.id === ctx.rootId);
+    const freeStr = drv && drv.total && drv.free != null ? ` • ${formatBytes(drv.free)} free` : "";
+    sumEl.textContent = `${dirs}d ${files}f (${formatBytes(totalBytes)})${freeStr}`;
+  }
+
+  function updateNcCursorDom(pane, scrollIntoView = false) {
+    const ctx = getNcPaneContext(pane);
+    if (!ctx.container) return;
+    const trs = Array.from(ctx.container.querySelectorAll("tbody tr[data-nc-idx]"));
+    trs.forEach((tr) => {
+      const idx = Number(tr.dataset.ncIdx);
+      const isCur = idx === ctx.cursor;
+      tr.classList.toggle("nc-cursor", isCur);
+      if (isCur && scrollIntoView) {
+        tr.scrollIntoView({ block: "nearest" });
+      }
+    });
+    updateNcFooter(pane);
+  }
+
+  function openNcItem(pane, item, rows) {
+    if (!item) return;
+    const ctx = getNcPaneContext(pane);
+    if (item.isParent) {
+      navigatePaneUp(pane);
+      return;
+    }
+    if (item.is_dir) {
+      ctx.navigate(ctx.rootId, item.rel_path);
+      return;
+    }
+    const gallery = rows.filter((x) => !x.is_dir && !x.isParent);
+    if (ctx.isRight) {
+      const prevRoot = state.activeRootId;
+      state.activeRootId = ctx.rootId;
+      openPreview(item, gallery);
+      state.activeRootId = prevRoot;
+      state.previewCurrentItem = { item, rootId: ctx.rootId };
+    } else {
+      openPreview(item, gallery);
+    }
+  }
+
+  function openRightItemContextMenu(x, y, item, rows) {
+    if (!item || item.isParent) return;
+    const rid = state.rightPane.rootId;
+    const sel = state.rightPane.selected.has(item.rel_path) ? Array.from(state.rightPane.selected) : [item.rel_path];
+    const entries = [
+      { header: sel.length > 1 ? `${sel.length} items (Right Pane)` : item.name },
+      {
+        icon: item.is_dir ? "📂" : "👁",
+        label: item.is_dir ? "Open Folder" : "View / Preview (F3)",
+        action: () => openNcItem("right", item, rows),
+      },
+      ...(!item.is_dir ? [{ icon: "↗", label: "Open With App…", action: () => openWithAppDialog(item, rid) }] : []),
+      { sep: true },
+      { icon: "←", label: `Copy ${sel.length} to Left Pane (F5)`, action: () => promptNcTransfer("right", "left", "copy", sel) },
+      { icon: "←", label: `Move ${sel.length} to Left Pane (F6)`, action: () => promptNcTransfer("right", "left", "move", sel) },
+      { sep: true },
+      ...(sel.length === 1 ? [{ icon: "✎", label: "Rename (Shift+F6)", action: () => promptRename(item.rel_path, item.name, "right") }] : []),
+      {
+        icon: "🗑",
+        label: `Delete ${sel.length} Item(s) (F8)`,
+        danger: true,
+        action: () => promptDeleteItems(sel, sel.length === 1 ? item.name : "", "right"),
+      },
+    ];
+    renderContextMenu(x, y, entries);
+  }
+
+  function renderNcPane(pane) {
+    const ctx = getNcPaneContext(pane);
+    const container = ctx.container;
+    if (!container) return;
+
+    const rows = getNcSortedRows(pane);
+    if (rows.length === 0) {
+      ctx.setCursor(0);
+    } else if (ctx.cursor >= rows.length) {
+      ctx.setCursor(rows.length - 1);
+    } else if (ctx.cursor < 0) {
+      ctx.setCursor(0);
+    }
+
+    const arrow = (col) => (state.sortBy === col ? (state.sortDir === "asc" ? " ▲" : " ▼") : "");
+    const selectableCount = ctx.items.length;
+    const allMarked = selectableCount > 0 && ctx.selected.size === selectableCount;
+
+    container.className = "";
+    if (!rows.length) {
+      container.innerHTML = `<div class="empty-state">Empty directory — press F7 to create a folder or F5 from the opposite pane to copy files here.</div>`;
+      updateNcFooter(pane);
       return;
     }
 
-    const rid = state.rightPane.rootId;
-    if (state.viewMode === "list") {
-      container.className = "";
-      container.innerHTML = `
-        <table class="file-list-table">
-          <thead><tr><th style="width:32px;"></th><th>Name</th><th>Size</th><th style="text-align:right;">Actions</th></tr></thead>
-          <tbody>
-            ${items.map((it) => {
-              const checked = state.rightPane.selected.has(it.rel_path) ? "checked" : "";
-              return `
-                <tr class="${checked ? "selected" : ""}" data-rrel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
-                  <td><input type="checkbox" class="r-row-check" data-rrel="${esc(it.rel_path)}" ${checked} /></td>
-                  <td><div class="name-cell" data-ropen="${esc(it.rel_path)}">${iconForCategory(it.category, it.is_dir, 17, it.ext)}<span>${esc(it.name)}</span></div></td>
-                  <td style="white-space:nowrap;">${it.is_dir ? "—" : formatBytes(it.size)}</td>
-                  <td style="text-align:right;"><button class="mini-btn" data-rmore="${esc(it.rel_path)}" title="More actions">⋮</button></td>
-                </tr>`;
-            }).join("")}
-          </tbody>
-        </table>`;
-    } else {
-      const isThumbs = state.viewMode === "thumbs";
-      container.className = isThumbs ? "file-grid view-thumbs" : "file-grid";
-      container.innerHTML = items.map((it) => {
-        const checked = state.rightPane.selected.has(it.rel_path) ? "checked" : "";
-        const extLabel = !it.is_dir && it.ext ? it.ext.replace(/^\./, "").toUpperCase() : "";
-        const extPill = extLabel ? `<span class="thumb-ext-pill">${esc(extLabel)}</span>` : "";
-        let thumb = "";
-        if (it.category === "image") {
-          thumb = `<img loading="lazy" src="${esc(directStreamUrl(rid, it.rel_path, false))}" alt="${esc(it.name)}" />${isThumbs ? extPill : ""}`;
-        } else if (isThumbs && it.category === "video") {
-          thumb = `<video preload="metadata" muted playsinline src="${esc(directStreamUrl(rid, it.rel_path, false))}#t=0.5"></video><span class="thumb-play-badge">▶</span>${extPill}`;
+    const execExts = [".exe", ".msi", ".bat", ".cmd", ".ps1", ".sh", ".py", ".apk"];
+    container.innerHTML = `
+      <table class="nc-table">
+        <thead>
+          <tr>
+            <th class="nc-col-check"><input type="checkbox" class="nc-check nc-check-all" ${allMarked ? "checked" : ""} title="Mark / Unmark all" /></th>
+            <th class="nc-sort-th" data-sort-col="name">Name${arrow("name")}</th>
+            <th class="nc-sort-th nc-col-size" data-sort-col="size">Size${arrow("size")}</th>
+            <th class="nc-sort-th nc-col-date" data-sort-col="date">Modified${arrow("date")}</th>
+            <th class="nc-col-act"></th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((it, idx) => {
+            const isParent = Boolean(it.isParent);
+            const isMarked = !isParent && ctx.selected.has(it.rel_path);
+            const isCur = idx === ctx.cursor;
+            const lowExt = String(it.ext || "").toLowerCase();
+            const rowClasses = [
+              it.is_dir ? "nc-row-dir" : "",
+              !it.is_dir && execExts.includes(lowExt) ? "nc-row-exec" : "",
+              it.is_archive ? "nc-row-arch" : "",
+              isMarked ? "nc-marked" : "",
+              isCur ? "nc-cursor" : "",
+            ].filter(Boolean).join(" ");
+            const sizeCell = isParent ? "&lt;UP-DIR&gt;" : (it.is_dir ? "&lt;DIR&gt;" : formatBytes(it.size));
+            const dateCell = isParent ? "" : formatNcDate(it.modified);
+            const displayName = isParent ? "[..]" : (it.is_dir ? `[${it.name}]` : it.name);
+            const relAttr = ctx.isRight ? `data-rrel="${esc(it.rel_path)}"` : `data-rel="${esc(it.rel_path)}"`;
+            return `
+              <tr class="${rowClasses}" data-nc-idx="${idx}" ${relAttr} data-is-dir="${it.is_dir ? "true" : "false"}" data-is-parent="${isParent ? "true" : "false"}" draggable="${isParent ? "false" : "true"}">
+                <td class="nc-col-check">${isParent ? "" : `<input type="checkbox" class="nc-check" data-nc-mark="${esc(it.rel_path)}" ${isMarked ? "checked" : ""} />`}</td>
+                <td title="${esc(it.name)}">
+                  <div class="nc-name-wrap">
+                    ${isParent ? `<span style="opacity:0.85;">↰</span>` : iconForCategory(it.category, it.is_dir, 14, it.ext)}
+                    <span class="nc-name-text">${esc(displayName)}</span>
+                  </div>
+                </td>
+                <td class="nc-col-size">${sizeCell}</td>
+                <td class="nc-col-date">${esc(dateCell)}</td>
+                <td class="nc-col-act">${isParent ? "" : `<button type="button" class="nc-more-btn" data-nc-more="${esc(it.rel_path)}" title="More actions">⋮</button>`}</td>
+              </tr>`;
+          }).join("")}
+        </tbody>
+      </table>`;
+
+    container.querySelectorAll(".nc-sort-th").forEach((th) => {
+      th.addEventListener("click", () => {
+        setActivePane(pane);
+        setSort(th.dataset.sortCol);
+      });
+    });
+
+    const checkAll = container.querySelector(".nc-check-all");
+    if (checkAll) {
+      checkAll.addEventListener("change", () => {
+        setActivePane(pane);
+        if (checkAll.checked) {
+          ctx.items.forEach((it) => ctx.selected.add(it.rel_path));
         } else {
-          thumb = `${iconForCategory(it.category, it.is_dir, isThumbs ? 44 : 34, it.ext)}${isThumbs ? extPill : ""}`;
+          ctx.selected.clear();
         }
-        return `
-          <div class="file-card ${checked ? "selected" : ""}" data-ropen="${esc(it.rel_path)}" data-rrel="${esc(it.rel_path)}" data-is-dir="${it.is_dir ? "true" : "false"}" draggable="true">
-            <input type="checkbox" class="file-check r-row-check" data-rrel="${esc(it.rel_path)}" ${checked} />
-            <div class="file-thumb">${thumb}</div>
-            <div class="file-name" title="${esc(it.name)}">${esc(it.name)}</div>
-            <div class="file-meta-row">
-              <span>${it.is_dir ? "Folder" : formatBytes(it.size)}</span>
-              <button class="mini-btn" data-rmore="${esc(it.rel_path)}" title="More actions">⋮</button>
-            </div>
-          </div>`;
-      }).join("");
+        if (!ctx.isRight) updateSelectionBar();
+        renderNcPane(pane);
+      });
     }
 
-    container.querySelectorAll(".r-row-check").forEach((cb) => {
+    container.querySelectorAll(".nc-check[data-nc-mark]").forEach((cb) => {
       cb.addEventListener("click", (e) => e.stopPropagation());
       cb.addEventListener("change", () => {
-        setActivePane("right");
-        if (cb.checked) state.rightPane.selected.add(cb.dataset.rrel);
-        else state.rightPane.selected.delete(cb.dataset.rrel);
-        cb.closest(".file-card, tr")?.classList.toggle("selected", cb.checked);
+        setActivePane(pane);
+        const rel = cb.dataset.ncMark;
+        if (cb.checked) ctx.selected.add(rel);
+        else ctx.selected.delete(rel);
+        const tr = cb.closest("tr");
+        if (tr) {
+          tr.classList.toggle("nc-marked", cb.checked);
+          tr.classList.toggle("selected", cb.checked);
+        }
+        if (!ctx.isRight) updateSelectionBar();
+        updateNcFooter(pane);
       });
     });
 
-    container.querySelectorAll("[data-ropen]").forEach((el) => {
-      el.addEventListener("click", (e) => {
+    container.querySelectorAll("tbody tr[data-nc-idx]").forEach((tr) => {
+      const idx = Number(tr.dataset.ncIdx);
+      const item = rows[idx];
+
+      tr.addEventListener("click", (e) => {
         if (e.target.closest("button, a, input")) return;
-        setActivePane("right");
-        const rel = el.dataset.ropen;
-        if (e.ctrlKey || e.metaKey) {
-          e.preventDefault();
-          if (state.rightPane.selected.has(rel)) state.rightPane.selected.delete(rel);
-          else state.rightPane.selected.add(rel);
-          renderRightPaneFiles();
+        setActivePane(pane);
+        const prevIdx = ctx.cursor;
+        ctx.setCursor(idx);
+        const isTouchDevice = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+        if (isTouchDevice && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+          openNcItem(pane, item, rows);
           return;
         }
-        const item = state.rightPane.items.find((x) => x.rel_path === rel);
-        if (!item) return;
-        if (item.is_dir) {
-          loadRightPane(rid, item.rel_path);
-        } else {
-          // Temporarily open preview using right pane root
-          const prevRoot = state.activeRootId;
-          state.activeRootId = rid;
-          openPreview(item, items.filter((x) => !x.is_dir));
-          state.activeRootId = prevRoot;
-          state.previewCurrentItem = { item, rootId: rid };
+        if (!item.isParent && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          if (ctx.selected.has(item.rel_path)) ctx.selected.delete(item.rel_path);
+          else ctx.selected.add(item.rel_path);
+          tr.classList.toggle("nc-marked", ctx.selected.has(item.rel_path));
+          const cb = tr.querySelector(".nc-check");
+          if (cb) cb.checked = ctx.selected.has(item.rel_path);
+          if (!ctx.isRight) updateSelectionBar();
+        } else if (!item.isParent && e.shiftKey) {
+          e.preventDefault();
+          const [lo, hi] = prevIdx < idx ? [prevIdx, idx] : [idx, prevIdx];
+          for (let i = lo; i <= hi; i++) {
+            const r = rows[i];
+            if (r && !r.isParent) ctx.selected.add(r.rel_path);
+          }
+          container.querySelectorAll("tbody tr[data-nc-idx]").forEach((rowEl) => {
+            const rIdx = Number(rowEl.dataset.ncIdx);
+            const rItem = rows[rIdx];
+            if (!rItem || rItem.isParent) return;
+            const marked = ctx.selected.has(rItem.rel_path);
+            rowEl.classList.toggle("nc-marked", marked);
+            const cb = rowEl.querySelector(".nc-check");
+            if (cb) cb.checked = marked;
+          });
+          if (!ctx.isRight) updateSelectionBar();
         }
+        updateNcCursorDom(pane, false);
       });
+
+      tr.addEventListener("dblclick", (e) => {
+        if (e.target.closest("button, a, input")) return;
+        setActivePane(pane);
+        ctx.setCursor(idx);
+        openNcItem(pane, item, rows);
+      });
+
+      if (!item.isParent) {
+        tr.addEventListener("dragstart", (e) => {
+          const moving = ctx.selected.has(item.rel_path) ? Array.from(ctx.selected) : [item.rel_path];
+          e.dataTransfer.setData("application/x-homelan-rel", JSON.stringify(moving));
+          e.dataTransfer.setData("application/x-homelan-src-pane", pane);
+          e.dataTransfer.effectAllowed = "copyMove";
+        });
+      }
+
+      if (item.is_dir && !item.isParent) {
+        tr.addEventListener("dragover", (e) => {
+          if (!e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = e.ctrlKey ? "copy" : "move";
+          tr.classList.add("drag-over-folder");
+        });
+        tr.addEventListener("dragleave", () => tr.classList.remove("drag-over-folder"));
+        tr.addEventListener("drop", async (e) => {
+          if (!e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          tr.classList.remove("drag-over-folder");
+          const srcPane = e.dataTransfer.getData("application/x-homelan-src-pane") || pane;
+          const srcRoot = srcPane === "right" ? state.rightPane.rootId : state.activeRootId;
+          let srcPaths = [];
+          try { srcPaths = JSON.parse(e.dataTransfer.getData("application/x-homelan-rel") || "[]"); } catch { return; }
+          srcPaths = srcPaths.filter((p) => p && (srcRoot !== ctx.rootId || p !== item.rel_path));
+          if (!srcPaths.length) return;
+          const mode = e.ctrlKey ? "copy" : "move";
+          try {
+            await apiFetch("/files/transfer", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                src_root_id: srcRoot,
+                src_rel_paths: srcPaths,
+                dst_root_id: ctx.rootId,
+                dst_rel_path: item.rel_path,
+                mode,
+              }),
+            });
+            if (srcPane === "left") { state.selected.clear(); updateSelectionBar(); }
+            else state.rightPane.selected.clear();
+            toast(`${mode === "copy" ? "Copied" : "Moved"} ${srcPaths.length} item(s) into ${item.name}`, "success");
+            await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+            if (state.twinPane) await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+          } catch (err) {
+            toast(`Transfer failed: ${err.message}`, "error");
+          }
+        });
+      }
     });
 
-    const openRightItemCtx = (x, y, item) => {
-      if (!item) return;
-      const sel = state.rightPane.selected.has(item.rel_path) ? Array.from(state.rightPane.selected) : [item.rel_path];
-      const entries = [
-        { header: sel.length > 1 ? `${sel.length} items (Right Pane)` : item.name },
-        {
-          icon: item.is_dir ? "📂" : "👁",
-          label: item.is_dir ? "Open Folder" : "Open / Preview",
-          action: () => {
-            if (item.is_dir) loadRightPane(rid, item.rel_path);
-            else {
-              const prevRoot = state.activeRootId;
-              state.activeRootId = rid;
-              openPreview(item, items.filter((f) => !f.is_dir));
-              state.activeRootId = prevRoot;
-              state.previewCurrentItem = { item, rootId: rid };
-            }
-          },
-        },
-        ...(!item.is_dir ? [{ icon: "↗", label: "Open With App…", action: () => openWithAppDialog(item, rid) }] : []),
-        { sep: true },
-        { icon: "←", label: `Copy ${sel.length} to Left Pane`, action: () => transferBetweenPanes("right", "left", "copy", sel) },
-        { icon: "←", label: `Move ${sel.length} to Left Pane`, action: () => transferBetweenPanes("right", "left", "move", sel) },
-        { sep: true },
-        {
-          icon: "🗑",
-          label: `Delete ${sel.length} Item(s)`,
-          danger: true,
-          action: async () => {
-            if (!confirm(`Permanently delete ${sel.length} item(s) from Right Pane?`)) return;
-            try {
-              await apiFetch("/files/delete", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ root_id: rid, rel_paths: sel }),
-              });
-              toast(`Deleted ${sel.length} item(s)`, "success");
-              await loadRightPane(rid, state.rightPane.relPath);
-              if (rid === state.activeRootId) await loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
-            } catch (err) {
-              toast(`Delete failed: ${err.message}`, "error");
-            }
-          },
-        },
-      ];
-      renderContextMenu(x, y, entries);
-    };
-
-    container.querySelectorAll("[data-rmore]").forEach((btn) => {
+    container.querySelectorAll("[data-nc-more]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const item = state.rightPane.items.find((x) => x.rel_path === btn.dataset.rmore);
+        setActivePane(pane);
+        const item = ctx.items.find((x) => x.rel_path === btn.dataset.ncMore);
+        if (!item) return;
         const r = btn.getBoundingClientRect();
-        openRightItemCtx(r.right, r.bottom + 4, item);
+        if (ctx.isRight) openRightItemContextMenu(r.right, r.bottom + 4, item, rows);
+        else openFileContextMenu(r.right, r.bottom + 4, item);
       });
     });
 
-    container.querySelectorAll("[draggable='true'][data-rrel]").forEach((el) => {
-      el.addEventListener("dragstart", (e) => {
-        const rel = el.dataset.rrel;
-        const moving = state.rightPane.selected.has(rel) ? Array.from(state.rightPane.selected) : [rel];
-        e.dataTransfer.setData("application/x-homelan-rel", JSON.stringify(moving));
-        e.dataTransfer.setData("application/x-homelan-src-pane", "right");
-        e.dataTransfer.effectAllowed = "move";
-      });
+    updateNcFooter(pane);
+  }
+
+  async function ensureRightPaneLoaded() {
+    const mountedDrives = state.drives.filter((d) => !d.unmounted && d.mounted !== false);
+    if (!mountedDrives.length) return;
+    if (!state.rightPane.rootId || !mountedDrives.some((d) => d.id === state.rightPane.rootId)) {
+      const alt = mountedDrives.find((d) => d.id !== state.activeRootId) || mountedDrives[0];
+      state.rightPane.rootId = alt.id;
+      state.rightPane.relPath = "";
+    }
+    populateLeftDriveSelect();
+    populateRightDriveSelect();
+    await loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+  }
+
+  async function loadRightPane(rootId, relPath = "") {
+    if (!rootId) return;
+    state.rightPane.rootId = rootId;
+    state.rightPane.relPath = relPath;
+    state.rightPane.selected.clear();
+    state.rightPane.cursor = 0;
+    populateRightDriveSelect();
+    try {
+      const params = new URLSearchParams({ root_id: rootId, rel_path: relPath });
+      const data = await apiFetch(`/files/list?${params.toString()}`);
+      state.rightPane.breadcrumbs = data.breadcrumbs || [];
+      state.rightPane.items = data.items || [];
+      renderRightBreadcrumbs();
+      renderRightPaneFiles();
+      if (state.showRightTree) syncPaneTree("right");
+    } catch (err) {
+      toast(`Right pane error: ${err.message}`, "error");
+    }
+  }
+
+  function renderRightPaneFiles() {
+    renderNcPane("right");
+  }
+
+  function getNcTargets(pane) {
+    const ctx = getNcPaneContext(pane);
+    if (ctx.selected.size > 0) return Array.from(ctx.selected);
+    const rows = getNcSortedRows(pane);
+    const cur = rows[ctx.cursor];
+    if (cur && !cur.isParent) return [cur.rel_path];
+    return [];
+  }
+
+  function getPaneDisplayPath(pane) {
+    const ctx = getNcPaneContext(pane);
+    const drv = state.drives.find((d) => d.id === ctx.rootId);
+    const rootName = drv ? drv.name : ctx.rootId || "—";
+    return ctx.relPath ? `${rootName}\\${ctx.relPath.replace(/\//g, "\\")}` : rootName;
+  }
+
+  function promptNcTransfer(fromPane, toPane, mode = "copy", explicitPaths = null) {
+    const paths = explicitPaths || getNcTargets(fromPane);
+    if (!paths.length) {
+      toast(`Focus or mark item(s) in the ${fromPane === "left" ? "Left" : "Right"} Pane first.`, "info");
+      return;
+    }
+    const verb = mode === "move" ? "Move" : "Copy";
+    const srcLabel = paths.length === 1 ? paths[0].split("/").pop() : `${paths.length} items`;
+    const dstPath = getPaneDisplayPath(toPane);
+    openDialog(`${verb} (${mode === "move" ? "F6" : "F5"})`, `
+      <form id="formNcTransfer" class="form-stack">
+        <div>${verb} <strong>${esc(srcLabel)}</strong></div>
+        <div class="muted">From: <code>${esc(getPaneDisplayPath(fromPane))}</code></div>
+        <div class="muted">To: <code>${esc(dstPath)}</code></div>
+        <div class="card-actions" style="justify-content:flex-end; margin-top:6px;">
+          <button type="button" class="btn btn-ghost" data-close="dialogModal">Cancel</button>
+          <button type="submit" id="btnNcTransferConfirm" class="btn btn-primary">${verb} Now</button>
+        </div>
+      </form>`);
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => closeModal("dialogModal"));
+    $("#btnNcTransferConfirm")?.focus();
+    $("#formNcTransfer")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      closeModal("dialogModal");
+      await transferBetweenPanes(fromPane, toPane, mode, paths);
     });
+  }
+
+  async function swapTwinPanes() {
+    if (!state.twinPane) return;
+    const lRoot = state.activeRootId;
+    const lPath = state.currentRelPath;
+    const rRoot = state.rightPane.rootId;
+    const rPath = state.rightPane.relPath;
+    if (!lRoot || !rRoot) return;
+    await Promise.all([
+      loadDirectory(rRoot, rPath, { pushHistory: false }),
+      loadRightPane(lRoot, lPath),
+    ]);
+    toast("Swapped Left & Right panes", "info");
+  }
+
+  async function syncPaneToOpposite(fromPane) {
+    if (!state.twinPane) return;
+    if (fromPane === "left") {
+      await loadRightPane(state.activeRootId, state.currentRelPath);
+      toast("Right pane synced to Left pane", "info");
+    } else {
+      await loadDirectory(state.rightPane.rootId, state.rightPane.relPath, { pushHistory: false });
+      toast("Left pane synced to Right pane", "info");
+    }
+  }
+
+  async function runNcFunctionKey(fnKey, shiftKey = false) {
+    if (!state.twinPane) return;
+    const pane = state.activePane;
+    const otherPane = pane === "left" ? "right" : "left";
+    const ctx = getNcPaneContext(pane);
+    const rows = getNcSortedRows(pane);
+    const cur = rows[ctx.cursor];
+
+    switch (fnKey) {
+      case "f3":
+        if (!cur) return;
+        openNcItem(pane, cur, rows);
+        break;
+      case "f4":
+        if (!cur || cur.isParent || cur.is_dir) {
+          toast("Focus a file to edit or open (F4).", "info");
+          return;
+        }
+        if (cur.category === "text") {
+          openNcItem(pane, cur, rows);
+        } else {
+          openWithAppDialog(cur, ctx.rootId);
+        }
+        break;
+      case "f5":
+        promptNcTransfer(pane, otherPane, "copy");
+        break;
+      case "f6":
+        if (shiftKey) {
+          if (!cur || cur.isParent) {
+            toast("Focus a file or folder to rename (Shift+F6).", "info");
+            return;
+          }
+          promptRename(cur.rel_path, cur.name, pane);
+        } else {
+          promptNcTransfer(pane, otherPane, "move");
+        }
+        break;
+      case "f7":
+        openNewFolderDialog(pane);
+        break;
+      case "f8": {
+        const targets = getNcTargets(pane);
+        if (!targets.length) {
+          toast("Focus or mark item(s) to delete (F8).", "info");
+          return;
+        }
+        const single = targets.length === 1 ? (ctx.items.find((x) => x.rel_path === targets[0])?.name || targets[0]) : "";
+        promptDeleteItems(targets, single, pane);
+        break;
+      }
+      case "f9":
+        await swapTwinPanes();
+        break;
+      case "f10":
+        await setTwinPane(false);
+        break;
+    }
   }
 
   async function transferBetweenPanes(fromPane, toPane, mode = "copy", explicitPaths = null) {
     const srcRoot = fromPane === "left" ? state.activeRootId : state.rightPane.rootId;
     const dstRoot = toPane === "left" ? state.activeRootId : state.rightPane.rootId;
     const dstRel = toPane === "left" ? state.currentRelPath : state.rightPane.relPath;
-    const paths = explicitPaths || Array.from(fromPane === "left" ? state.selected : state.rightPane.selected);
+    const paths = explicitPaths || getNcTargets(fromPane);
     if (!paths.length) {
-      toast(`Select item(s) in the ${fromPane === "left" ? "Left" : "Right"} Pane first.`, "info");
+      toast(`Focus or select item(s) in the ${fromPane === "left" ? "Left" : "Right"} Pane first.`, "info");
       return;
     }
     if (!srcRoot || !dstRoot) return;
@@ -3285,8 +3836,11 @@
     localStorage.setItem("hl_twinPane", state.twinPane ? "1" : "0");
     $("#explorerPanes")?.classList.toggle("is-twin", state.twinPane);
     $("#paneRight")?.classList.toggle("hidden", !state.twinPane);
+    $("#ncFnBar")?.classList.toggle("hidden", !state.twinPane);
     $("#btnToggleTwin")?.classList.toggle("active", state.twinPane);
+    applyNcStyle();
     updateLeftPaneHeader();
+    renderFileList();
     if (state.twinPane) {
       await ensureRightPaneLoaded();
     } else {
@@ -4415,6 +4969,229 @@
     });
   }
 
+  function openCoverArtModal({
+    title = "",
+    artist = "",
+    containerId = "",
+    artUrl = "",
+    folder = "",
+    onOpenAlbum = null,
+    onUpdated = null,
+  } = {}) {
+    let pendingFile = null;
+    let pendingPreviewUrl = "";
+
+    const renderPreviewHtml = (url) =>
+      url
+        ? `<img src="${esc(url)}" alt="${esc(title)}" />`
+        : `<div class="cover-drop-hint"><div style="font-size:2.1rem;margin-bottom:4px;">💿</div>Drop image or click to browse</div>`;
+
+    const bodyHtml = `
+      <div class="form-stack">
+        <div class="cover-editor-grid">
+          <div id="coverDropBox" class="cover-editor-preview" title="Click or drag &amp; drop an image here (or press Ctrl+V to paste)">
+            ${renderPreviewHtml(artUrl)}
+          </div>
+          <div class="cover-editor-section">
+            <div>
+              <strong style="font-size:0.98rem;">${esc(title || "Album Cover")}</strong>
+              ${artist ? `<div class="muted" style="font-size:0.8rem;">${esc(artist)}</div>` : ""}
+            </div>
+            <input id="coverFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+            <div class="cover-editor-actions">
+              <button type="button" id="btnCoverChooseFile" class="btn btn-ghost btn-sm">📁 Choose Image…</button>
+              <button type="button" id="btnCoverSaveFile" class="btn btn-primary btn-sm" disabled>💾 Save Imported Cover</button>
+            </div>
+            <div id="coverFileStatus" class="muted" style="font-size:0.76rem;">Tip: Click the preview box, drag &amp; drop an image file, or press <strong>Ctrl+V</strong> to paste a copied image.</div>
+
+            <form id="formCoverUrl" class="form-stack" style="gap:6px; margin-top:4px;">
+              <label style="font-size:0.78rem;">Or paste an Image URL
+                <div style="display:flex; gap:6px; margin-top:3px;">
+                  <input id="coverUrlInput" type="url" placeholder="https://example.com/album-cover.jpg" style="flex:1; min-width:0;" />
+                  <button type="submit" id="btnCoverSaveUrl" class="btn btn-primary btn-sm">⬇ Save URL</button>
+                </div>
+              </label>
+            </form>
+          </div>
+        </div>
+
+        <div class="cover-editor-actions" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:10px; margin-top:4px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${title ? `<button type="button" id="btnCoverAutoFetch" class="btn btn-ghost btn-sm">🔍 Auto-Find Online</button>` : ""}
+            <button type="button" id="btnCoverClear" class="btn btn-danger btn-sm">🗑 Clear Cover</button>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            ${onOpenAlbum ? `<button type="button" id="btnCoverOpenAlbum" class="btn btn-accent btn-sm">📂 Open Album</button>` : ""}
+            <button type="button" class="btn btn-ghost btn-sm" data-close="dialogModal">Close</button>
+          </div>
+        </div>
+      </div>`;
+
+    openDialog(`Album Cover Art — ${title || "Import & Save"}`, bodyHtml);
+
+    const dropBox = $("#coverDropBox");
+    const fileInput = $("#coverFileInput");
+    const saveFileBtn = $("#btnCoverSaveFile");
+    const fileStatus = $("#coverFileStatus");
+
+    const setSelectedFile = (file) => {
+      if (!file || !file.type.startsWith("image/")) {
+        toast("Please choose a JPG, PNG, WebP, or GIF image file.", "error");
+        return;
+      }
+      pendingFile = file;
+      if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
+      pendingPreviewUrl = URL.createObjectURL(file);
+      if (dropBox) dropBox.innerHTML = renderPreviewHtml(pendingPreviewUrl);
+      if (saveFileBtn) saveFileBtn.disabled = false;
+      if (fileStatus) {
+        fileStatus.textContent = `Ready to save: ${file.name || "pasted image"} (${formatBytes(file.size)})`;
+      }
+    };
+
+    const cleanupPaste = () => {
+      document.removeEventListener("paste", onPasteImage);
+      if (pendingPreviewUrl) {
+        URL.revokeObjectURL(pendingPreviewUrl);
+        pendingPreviewUrl = "";
+      }
+    };
+
+    const onPasteImage = (e) => {
+      if ($("#dialogModal")?.classList.contains("hidden")) {
+        cleanupPaste();
+        return;
+      }
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            setSelectedFile(blob);
+            toast("Image pasted! Click 'Save Imported Cover' to apply.", "info");
+            return;
+          }
+        }
+      }
+    };
+    document.addEventListener("paste", onPasteImage);
+
+    $("#dialogBody [data-close='dialogModal']")?.addEventListener("click", () => {
+      cleanupPaste();
+      closeModal("dialogModal");
+    });
+
+    $("#btnCoverChooseFile")?.addEventListener("click", () => fileInput?.click());
+    dropBox?.addEventListener("click", () => fileInput?.click());
+    fileInput?.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (f) setSelectedFile(f);
+      e.target.value = "";
+    });
+
+    dropBox?.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropBox.classList.add("drag-over");
+    });
+    dropBox?.addEventListener("dragleave", () => dropBox.classList.remove("drag-over"));
+    dropBox?.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropBox.classList.remove("drag-over");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) setSelectedFile(f);
+    });
+
+    saveFileBtn?.addEventListener("click", async () => {
+      if (!pendingFile) return;
+      saveFileBtn.disabled = true;
+      saveFileBtn.textContent = "Saving…";
+      try {
+        const fd = new FormData();
+        fd.append("file", pendingFile, pendingFile.name || "cover.jpg");
+        fd.append("title", title);
+        fd.append("container_id", containerId);
+        fd.append("artist", artist);
+        fd.append("folder", folder);
+        const res = await apiFetch("/media/cover/upload", { method: "POST", body: fd });
+        cleanupPaste();
+        closeModal("dialogModal");
+        toast(`Saved cover art for ${title || "album"}!`, "success");
+        if (typeof onUpdated === "function") onUpdated(res);
+      } catch (err) {
+        toast(`Cover upload failed: ${err.message}`, "error");
+        saveFileBtn.disabled = false;
+        saveFileBtn.textContent = "💾 Save Imported Cover";
+      }
+    });
+
+    $("#formCoverUrl")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = $("#coverUrlInput")?.value.trim() || "";
+      if (!url) return;
+      const btn = $("#btnCoverSaveUrl");
+      if (btn) { btn.disabled = true; btn.textContent = "Importing…"; }
+      try {
+        const res = await apiFetch("/media/cover/url", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, title, container_id: containerId, artist, folder }),
+        });
+        cleanupPaste();
+        closeModal("dialogModal");
+        toast(`Imported & saved cover for ${title || "album"}!`, "success");
+        if (typeof onUpdated === "function") onUpdated(res);
+      } catch (err) {
+        toast(err.message, "error");
+        if (btn) { btn.disabled = false; btn.textContent = "⬇ Save URL"; }
+      }
+    });
+
+    $("#btnCoverAutoFetch")?.addEventListener("click", async () => {
+      const btn = $("#btnCoverAutoFetch");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳ Searching…"; }
+      try {
+        const res = await apiFetch("/media/cover/fetch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, container_id: containerId, artist, folder }),
+        });
+        cleanupPaste();
+        closeModal("dialogModal");
+        toast(`Updated cover art for ${title}${res.matched ? ` (${res.matched})` : ""}!`, "success");
+        if (typeof onUpdated === "function") onUpdated(res);
+      } catch (err) {
+        toast(err.message, "error");
+        if (btn) { btn.disabled = false; btn.textContent = "🔍 Auto-Find Online"; }
+      }
+    });
+
+    $("#btnCoverClear")?.addEventListener("click", async () => {
+      const btn = $("#btnCoverClear");
+      if (btn) { btn.disabled = true; btn.textContent = "Clearing…"; }
+      try {
+        const res = await apiFetch("/media/cover/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, container_id: containerId, folder }),
+        });
+        cleanupPaste();
+        closeModal("dialogModal");
+        toast(`Cleared cover for ${title || "album"}`, "info");
+        if (typeof onUpdated === "function") onUpdated(res);
+      } catch (err) {
+        toast(err.message, "error");
+        if (btn) { btn.disabled = false; btn.textContent = "🗑 Clear Cover"; }
+      }
+    });
+
+    $("#btnCoverOpenAlbum")?.addEventListener("click", () => {
+      cleanupPaste();
+      closeModal("dialogModal");
+      if (typeof onOpenAlbum === "function") onOpenAlbum();
+    });
+  }
+
   function renderLibraryMediaGrid() {
     const grid = $("#mediaGrid");
     if (!grid) return;
@@ -4442,12 +5219,13 @@
         const dlXspf = `${apiBase()}/media/playlist.xspf?container_id=${encodeURIComponent(c.id)}&download=true`;
         return `
           <div class="media-card is-folder" data-cid="${esc(c.id)}">
-            <div class="media-poster">
+            <div class="media-poster" data-edit-cover-cid="${esc(c.id)}" title="Click cover image to import &amp; save cover art">
               ${poster}
               <span class="media-tag">${c.child_count}</span>
+              <span class="cover-edit-hint">📷 Change Cover</span>
               <a class="media-vlc-mini" href="${esc(dlXspf)}" title="Open this folder in VLC with album art" onclick="event.stopPropagation()">▶ VLC</a>
             </div>
-            <div class="media-info">
+            <div class="media-info" title="Open ${esc(c.title)}">
               <div class="media-title" title="${esc(c.title)}">${esc(c.title)}</div>
               <div class="media-sub" title="${esc(sub)}">${esc(sub)}</div>
             </div>
@@ -4485,8 +5263,33 @@
 
     grid.innerHTML = folderCards + itemCards;
 
+    grid.querySelectorAll("[data-edit-cover-cid]").forEach((posterEl) => {
+      posterEl.addEventListener("click", (e) => {
+        if (e.target.closest("a, button")) return;
+        e.stopPropagation();
+        const cid = posterEl.dataset.editCoverCid;
+        const c = state.mediaContainers.find((x) => x.id === cid);
+        if (!c) return;
+        openCoverArtModal({
+          title: c.title,
+          artist: c.artist || c.subtitle || "",
+          containerId: c.id,
+          artUrl: c.art_url || "",
+          onOpenAlbum: () => loadMediaLibraryBrowse(c.id),
+          onUpdated: (res) => {
+            const bust = res?.art_url ? `${res.art_url}${res.art_url.includes("?") ? "&" : "?"}t=${Date.now()}` : "";
+            c.art_url = bust;
+            renderLibraryMediaGrid();
+          },
+        });
+      });
+    });
+
     grid.querySelectorAll(".media-card[data-cid]").forEach((card) => {
-      card.addEventListener("click", () => loadMediaLibraryBrowse(card.dataset.cid));
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-edit-cover-cid], a, button")) return;
+        loadMediaLibraryBrowse(card.dataset.cid);
+      });
     });
     grid.querySelectorAll("[data-cast-midx]").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
@@ -5559,10 +6362,11 @@
         const sub = [alb.artist || alb.category_label, alb.year].filter(Boolean).join(" • ");
         return `
         <div class="album-card ${alb.id === state.activeAlbumId ? "active-album" : ""}" data-album-id="${esc(alb.id)}">
-          <div class="album-art-box">
+          <div class="album-art-box" data-edit-album-cover="${esc(alb.id)}" title="Click cover image to import &amp; save cover art">
             ${albumCardArtMarkup(state.activeNodeId, state.activeRootId, alb)}
             <span class="album-track-badge">${alb.track_count} ${alb.track_count === 1 ? "song" : "songs"}</span>
             <span class="album-cat-pill">${esc(alb.category_label || "Album")}</span>
+            <span class="cover-edit-hint">📷 Change Cover</span>
             <button type="button" class="album-play-fab" data-play-album="${esc(alb.id)}" title="Play ${esc(alb.title)}">▶</button>
           </div>
           <div class="album-meta">
@@ -5572,6 +6376,31 @@
         </div>`;
       })
       .join("");
+
+    grid.querySelectorAll("[data-edit-album-cover]").forEach((box) => {
+      box.addEventListener("click", (e) => {
+        if (e.target.closest("button, a")) return;
+        e.stopPropagation();
+        const alb = state.mediaAlbums.find((a) => a.id === box.dataset.editAlbumCover);
+        if (!alb) return;
+        const curArtUrl = alb.art_cache_file
+          ? `${apiBase()}/media/art?cache_file=${encodeURIComponent(alb.art_cache_file)}`
+          : (alb.art_rel_path ? `${apiBase()}/media/art?root_id=${encodeURIComponent(state.activeRootId)}&rel_path=${encodeURIComponent(alb.art_rel_path)}` : "");
+        openCoverArtModal({
+          title: alb.title,
+          artist: alb.artist || "",
+          folder: alb.folder || alb.folder_name || alb.title,
+          artUrl: curArtUrl,
+          onOpenAlbum: () => {
+            state.activeAlbumId = alb.id;
+            renderAlbumDetail();
+            renderAlbumsGrid();
+            $("#mediaAlbumDetail")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          },
+          onUpdated: () => loadMusicPlayerHub(true),
+        });
+      });
+    });
 
     grid.querySelectorAll(".album-play-fab").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -5586,7 +6415,8 @@
     });
 
     grid.querySelectorAll(".album-card").forEach((card) => {
-      card.addEventListener("click", () => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-edit-album-cover], button, a")) return;
         const alb = state.mediaAlbums.find((a) => a.id === card.dataset.albumId);
         if (!alb) return;
         state.activeAlbumId = alb.id;
@@ -7960,8 +8790,7 @@
     $("#btnCloseSidebar")?.addEventListener("click", () => setMobileSidebar(false));
     $("#sidebarBackdrop")?.addEventListener("click", () => setMobileSidebar(false));
     $("#btnThemeToggle").addEventListener("click", () => {
-      const curr = document.documentElement.getAttribute("data-theme") || "light";
-      applyTheme(curr === "light" ? "dark" : "light");
+      cycleTheme();
     });
     $("#btnOpenManual").addEventListener("click", openUserManualModal);
     $("#btnSetupReadManual").addEventListener("click", openUserManualModal);
@@ -8372,31 +9201,91 @@
     $("#btnViewThumbs")?.addEventListener("click", () => setViewMode("thumbs"));
     $("#btnViewList")?.addEventListener("click", () => setViewMode("list"));
 
-    // Tree View & Twin Pane Toggles
-    $("#btnToggleTree")?.addEventListener("click", () => setTreeVisible(!state.showTree));
-    $("#btnRefreshTree")?.addEventListener("click", () => syncTreeForActiveDrive(true));
+    // Tree View & Twin Pane (Norton Commander) Toggles & Controls
+    $("#btnToggleTree")?.addEventListener("click", () => {
+      if (state.twinPane) {
+        const anyOpen = state.showTree || state.showRightTree;
+        const nextShow = !anyOpen;
+        setPaneTreeVisible("left", nextShow);
+        setPaneTreeVisible("right", nextShow);
+      } else {
+        setPaneTreeVisible("left", !state.showTree);
+      }
+    });
+    $("#btnLeftTree")?.addEventListener("click", () => {
+      setActivePane("left");
+      setPaneTreeVisible("left", !state.showTree);
+    });
+    $("#btnRightTree")?.addEventListener("click", () => {
+      setActivePane("right");
+      setPaneTreeVisible("right", !state.showRightTree);
+    });
+    $("#btnCloseLeftTree")?.addEventListener("click", () => setPaneTreeVisible("left", false));
+    $("#btnCloseRightTree")?.addEventListener("click", () => setPaneTreeVisible("right", false));
+    $("#btnRefreshTree")?.addEventListener("click", () => syncPaneTree("left", true));
+    $("#btnRefreshRightTree")?.addEventListener("click", () => syncPaneTree("right", true));
+    $("#leftTreeDriveSelect")?.addEventListener("change", (e) => {
+      setActivePane("left");
+      $("#fileSearchInput").value = "";
+      loadDirectory(e.target.value, "");
+    });
+    $("#rightTreeDriveSelect")?.addEventListener("change", (e) => {
+      setActivePane("right");
+      loadRightPane(e.target.value, "");
+    });
     $("#btnToggleTwin")?.addEventListener("click", () => setTwinPane(!state.twinPane));
     $("#paneLeft")?.addEventListener("mousedown", () => setActivePane("left"));
     $("#paneRight")?.addEventListener("mousedown", () => setActivePane("right"));
+
+    $("#leftDriveSelect")?.addEventListener("change", (e) => {
+      setActivePane("left");
+      $("#fileSearchInput").value = "";
+      loadDirectory(e.target.value, "");
+    });
+    $("#btnLeftRoot")?.addEventListener("click", () => {
+      setActivePane("left");
+      if (state.activeRootId) loadDirectory(state.activeRootId, "");
+    });
+    $("#btnLeftUp")?.addEventListener("click", () => {
+      setActivePane("left");
+      navigatePaneUp("left");
+    });
+    $("#btnLeftRefresh")?.addEventListener("click", () => {
+      setActivePane("left");
+      loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+    });
+    $("#btnLeftSync")?.addEventListener("click", () => syncPaneToOpposite("left"));
+
     $("#rightDriveSelect")?.addEventListener("change", (e) => {
       setActivePane("right");
       loadRightPane(e.target.value, "");
     });
+    $("#btnRightRoot")?.addEventListener("click", () => {
+      setActivePane("right");
+      if (state.rightPane.rootId) loadRightPane(state.rightPane.rootId, "");
+    });
     $("#btnRightUp")?.addEventListener("click", () => {
       setActivePane("right");
-      if (!state.rightPane.relPath) return;
-      const parts = state.rightPane.relPath.split("/").filter(Boolean);
-      parts.pop();
-      loadRightPane(state.rightPane.rootId, parts.join("/"));
+      navigatePaneUp("right");
     });
     $("#btnRightRefresh")?.addEventListener("click", () => {
       setActivePane("right");
       loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
     });
-    $("#btnCopyToRight")?.addEventListener("click", () => transferBetweenPanes("left", "right", "copy"));
-    $("#btnMoveToRight")?.addEventListener("click", () => transferBetweenPanes("left", "right", "move"));
-    $("#btnCopyToLeft")?.addEventListener("click", () => transferBetweenPanes("right", "left", "copy"));
-    $("#btnMoveToLeft")?.addEventListener("click", () => transferBetweenPanes("right", "left", "move"));
+    $("#btnRightSync")?.addEventListener("click", () => syncPaneToOpposite("right"));
+
+    $("#btnCopyToRight")?.addEventListener("click", () => promptNcTransfer("left", "right", "copy"));
+    $("#btnMoveToRight")?.addEventListener("click", () => promptNcTransfer("left", "right", "move"));
+    $("#btnCopyToLeft")?.addEventListener("click", () => promptNcTransfer("right", "left", "copy"));
+    $("#btnMoveToLeft")?.addEventListener("click", () => promptNcTransfer("right", "left", "move"));
+
+    // Classic Norton Commander Function Key Bar buttons
+    $$("#ncFnBar [data-nc-fn]").forEach((btn) => {
+      btn.addEventListener("click", (e) => runNcFunctionKey(btn.dataset.ncFn, e.shiftKey));
+    });
+    $("#btnNcStyleToggle")?.addEventListener("click", () => {
+      cycleTheme();
+    });
 
     // Cross-pane drag-and-drop & right-click on Right Twin Pane
     const rCanvas = $("#rightFileCanvas");
@@ -8421,35 +9310,46 @@
         e.preventDefault();
         setActivePane("right");
         const targetEl = e.target.closest("[data-rrel]");
-        if (targetEl) {
-          const btn = targetEl.querySelector("[data-rmore]");
-          if (btn) btn.click();
-          return;
+        if (targetEl && targetEl.dataset.isParent !== "true") {
+          const item = state.rightPane.items.find((x) => x.rel_path === targetEl.dataset.rrel);
+          if (item) {
+            openRightItemContextMenu(e.clientX, e.clientY, item, getNcSortedRows("right"));
+            return;
+          }
         }
         renderContextMenu(e.clientX, e.clientY, [
           { header: "Right Pane" },
+          { icon: "+", label: "New Folder (F7)", action: () => openNewFolderDialog("right") },
           { icon: "↻", label: "Refresh Right Pane", action: () => loadRightPane(state.rightPane.rootId, state.rightPane.relPath) },
-          { icon: "←", label: "Copy Selected to Left Pane", action: () => transferBetweenPanes("right", "left", "copy") },
-          { icon: "←", label: "Move Selected to Left Pane", action: () => transferBetweenPanes("right", "left", "move") },
+          { icon: "⇄", label: "Swap Left & Right Panes (F9)", action: () => swapTwinPanes() },
+          { icon: "=", label: "Sync Left Pane Here", action: () => syncPaneToOpposite("right") },
           { sep: true },
-          { icon: "◫", label: "Close Twin Pane", action: () => setTwinPane(false) },
+          { icon: "←", label: "Copy to Left Pane (F5)", action: () => promptNcTransfer("right", "left", "copy") },
+          { icon: "←", label: "Move to Left Pane (F6)", action: () => promptNcTransfer("right", "left", "move") },
+          { sep: true },
+          { icon: "◫", label: "Quit Twin Commander (F10)", action: () => setTwinPane(false) },
         ]);
       });
     }
 
     // Apply persisted Tree / Twin preferences cleanly on wide screens
-    if (state.showTree && window.innerWidth > 640) setTreeVisible(true);
+    if (state.showTree && window.innerWidth > 640) setPaneTreeVisible("left", true);
     else if (state.showTree) state.showTree = false;
+    if (state.showRightTree && window.innerWidth > 820) setPaneTreeVisible("right", true);
+    else if (state.showRightTree) state.showRightTree = false;
     if (state.twinPane && window.innerWidth > 720) setTwinPane(true);
     else if (state.twinPane) state.twinPane = false;
+    syncToolbarTreeBtn();
     $("#sortSelect").addEventListener("change", (e) => {
       state.sortBy = e.target.value;
       renderFileList();
+      if (state.twinPane) renderRightPaneFiles();
     });
     $("#btnSortDir").addEventListener("click", () => {
       state.sortDir = state.sortDir === "asc" ? "desc" : "asc";
       $("#btnSortDir").textContent = state.sortDir === "asc" ? "▲" : "▼";
       renderFileList();
+      if (state.twinPane) renderRightPaneFiles();
     });
 
     // Explorer Navigation Arrows (Back / Forward / Up / Refresh / Subfolder strip scroll)
@@ -8504,17 +9404,22 @@
     dz.addEventListener("dragover", (e) => {
       if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) {
         e.preventDefault();
+        dz.classList.add("drag-over-pane");
         return;
       }
       e.preventDefault();
     });
     dz.addEventListener("dragleave", (e) => {
-      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) return;
+      if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) {
+        dz.classList.remove("drag-over-pane");
+        return;
+      }
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0) $("#dropOverlay").classList.add("hidden");
     });
     dz.addEventListener("drop", async (e) => {
       if (e.dataTransfer?.types?.includes("application/x-homelan-rel")) {
+        dz.classList.remove("drag-over-pane");
         const srcPane = e.dataTransfer.getData("application/x-homelan-src-pane");
         if (srcPane === "right") {
           e.preventDefault();
@@ -8991,6 +9896,9 @@
         if (modalOpen) {
           closeModal("previewModal");
           closeModal("dialogModal");
+        } else if (!hadCtx && state.twinPane && state.activePane === "right" && state.rightPane.selected.size) {
+          state.rightPane.selected.clear();
+          renderNcPane("right");
         } else if (!hadCtx && state.selected.size) {
           state.selected.clear();
           updateSelectionBar();
@@ -9001,6 +9909,129 @@
 
       if (state.view === "files" && !inInput && !modalOpen) {
         const mod = e.ctrlKey || e.metaKey;
+
+        // Classic Norton Commander keyboard navigation & function keys in Twin Pane mode
+        if (state.twinPane) {
+          const pane = state.activePane;
+          const ctx = getNcPaneContext(pane);
+          const rows = getNcSortedRows(pane);
+          if (e.key === "Tab") {
+            e.preventDefault();
+            setActivePane(pane === "left" ? "right" : "left");
+            return;
+          }
+          if (e.altKey && e.key === "F1") {
+            e.preventDefault();
+            setActivePane("left");
+            $("#leftDriveSelect")?.focus();
+            return;
+          }
+          if (e.altKey && e.key === "F2") {
+            e.preventDefault();
+            setActivePane("right");
+            $("#rightDriveSelect")?.focus();
+            return;
+          }
+          if (mod && e.key.toLowerCase() === "u") {
+            e.preventDefault();
+            swapTwinPanes();
+            return;
+          }
+          if (mod && e.key.toLowerCase() === "r") {
+            e.preventDefault();
+            if (pane === "right") loadRightPane(state.rightPane.rootId, state.rightPane.relPath);
+            else loadDirectory(state.activeRootId, state.currentRelPath, { pushHistory: false });
+            return;
+          }
+          if (e.key === "ArrowDown" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(Math.min(rows.length - 1, ctx.cursor + 1));
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "ArrowUp" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(Math.max(0, ctx.cursor - 1));
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "Home" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(0);
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "End" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(rows.length - 1);
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "PageDown" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(Math.min(rows.length - 1, ctx.cursor + 12));
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "PageUp" && rows.length) {
+            e.preventDefault();
+            ctx.setCursor(Math.max(0, ctx.cursor - 12));
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "Enter" && rows[ctx.cursor]) {
+            e.preventDefault();
+            openNcItem(pane, rows[ctx.cursor], rows);
+            return;
+          }
+          if ((e.key === "Insert" || e.key === " ") && rows[ctx.cursor]) {
+            e.preventDefault();
+            const cur = rows[ctx.cursor];
+            if (!cur.isParent) {
+              if (ctx.selected.has(cur.rel_path)) ctx.selected.delete(cur.rel_path);
+              else ctx.selected.add(cur.rel_path);
+              const tr = ctx.container?.querySelector(`tbody tr[data-nc-idx="${ctx.cursor}"]`);
+              if (tr) {
+                const marked = ctx.selected.has(cur.rel_path);
+                tr.classList.toggle("nc-marked", marked);
+                const cb = tr.querySelector(".nc-check");
+                if (cb) cb.checked = marked;
+              }
+              if (!ctx.isRight) updateSelectionBar();
+            }
+            if (ctx.cursor < rows.length - 1) ctx.setCursor(ctx.cursor + 1);
+            updateNcCursorDom(pane, true);
+            return;
+          }
+          if (e.key === "Backspace") {
+            e.preventDefault();
+            navigatePaneUp(pane);
+            return;
+          }
+          if (/^F([3-9]|10)$/.test(e.key)) {
+            e.preventDefault();
+            runNcFunctionKey(e.key.toLowerCase(), e.shiftKey);
+            return;
+          }
+          if (e.key === "F2" && rows[ctx.cursor] && !rows[ctx.cursor].isParent) {
+            e.preventDefault();
+            promptRename(rows[ctx.cursor].rel_path, rows[ctx.cursor].name, pane);
+            return;
+          }
+          if (e.key === "Delete") {
+            e.preventDefault();
+            runNcFunctionKey("f8", false);
+            return;
+          }
+          if (mod && e.key.toLowerCase() === "a") {
+            e.preventDefault();
+            ctx.items.forEach((it) => ctx.selected.add(it.rel_path));
+            if (!ctx.isRight) updateSelectionBar();
+            renderNcPane(pane);
+            return;
+          }
+        }
+
         if (e.altKey) {
           if (e.key === "ArrowLeft") { e.preventDefault(); navigateHistory(-1); return; }
           if (e.key === "ArrowRight") { e.preventDefault(); navigateHistory(1); return; }
@@ -9077,7 +10108,7 @@
 
   // ==================== Init ====================
   async function init() {
-    applyTheme(localStorage.getItem("hl_theme") || "light");
+    applyTheme(localStorage.getItem("hl_theme_v2") || "nc");
     wireEvents();
     await loadLocalInfo();
     await loadDevices();

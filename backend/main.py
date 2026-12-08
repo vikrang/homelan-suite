@@ -72,7 +72,14 @@ from .files import (
     save_uploaded_files,
     search_files,
 )
-from .media import fetch_missing_album_covers, get_media_art, scan_media_items, scan_music_albums
+from .cover_fetcher import (
+    ART_CACHE_DIR,
+    fetch_cover_for_album,
+    remove_custom_cover,
+    save_custom_cover,
+    save_custom_cover_from_url,
+)
+from .media import fetch_missing_album_covers, get_media_art, invalidate_album_cache, scan_media_items, scan_music_albums
 from .media_consolidator import (
     execute_media_consolidation,
     get_consolidator_defaults,
@@ -1914,6 +1921,140 @@ def api_media_art(
         media_type=mime,
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+class CoverUrlRequest(BaseModel):
+    url: str
+    title: str = ""
+    container_id: str = ""
+    artist: str = ""
+    folder: str = ""
+
+
+class CoverTargetRequest(BaseModel):
+    title: str = ""
+    container_id: str = ""
+    artist: str = ""
+    folder: str = ""
+
+
+@app.post("/api/media/cover/upload")
+async def api_media_cover_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    container_id: str = Form(""),
+    artist: str = Form(""),
+    folder: str = Form(""),
+) -> dict[str, Any]:
+    raw = await file.read()
+    try:
+        saved = save_custom_cover(
+            raw,
+            title=title,
+            container_id=container_id,
+            artist=artist,
+            folder_key=folder,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    art_id, art_mime = dlna_service.index.update_container_art(
+        container_id=container_id,
+        album_title=title,
+        img_path=saved["path"],
+        mime=saved["mime"],
+    )
+    invalidate_album_cache()
+    upnp_server.bump_update_id()
+    base_url = dlna_service.get_base_url(request.headers.get("host", ""))
+    art_url = dlna_service.art_url(art_id, art_mime, base_url) if art_id else f"/api/media/art?cache_file={saved['file']}"
+    return {
+        "ok": True,
+        "cache_file": saved["file"],
+        "art_url": art_url,
+        "bytes": saved["bytes"],
+    }
+
+
+@app.post("/api/media/cover/url")
+def api_media_cover_url(payload: CoverUrlRequest, request: Request) -> dict[str, Any]:
+    try:
+        saved = save_custom_cover_from_url(
+            payload.url,
+            title=payload.title,
+            container_id=payload.container_id,
+            artist=payload.artist,
+            folder_key=payload.folder,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    art_id, art_mime = dlna_service.index.update_container_art(
+        container_id=payload.container_id,
+        album_title=payload.title,
+        img_path=saved["path"],
+        mime=saved["mime"],
+    )
+    invalidate_album_cache()
+    upnp_server.bump_update_id()
+    base_url = dlna_service.get_base_url(request.headers.get("host", ""))
+    art_url = dlna_service.art_url(art_id, art_mime, base_url) if art_id else f"/api/media/art?cache_file={saved['file']}"
+    return {
+        "ok": True,
+        "cache_file": saved["file"],
+        "art_url": art_url,
+        "bytes": saved["bytes"],
+    }
+
+
+@app.post("/api/media/cover/fetch")
+def api_media_cover_fetch_single(payload: CoverTargetRequest, request: Request) -> dict[str, Any]:
+    if not payload.title.strip():
+        raise HTTPException(status_code=400, detail="Album title is required")
+    res = fetch_cover_for_album(
+        album_title=payload.title,
+        artist=payload.artist,
+        folder_key=payload.folder or payload.title,
+        force=True,
+    )
+    if res.get("status") not in ("fetched", "cached") or not res.get("file"):
+        raise HTTPException(status_code=404, detail=f"No matching online cover found for '{payload.title}'")
+
+    img_path = ART_CACHE_DIR / res["file"]
+    art_id, art_mime = dlna_service.index.update_container_art(
+        container_id=payload.container_id,
+        album_title=payload.title,
+        img_path=img_path,
+        mime="image/jpeg",
+    )
+    invalidate_album_cache()
+    upnp_server.bump_update_id()
+    base_url = dlna_service.get_base_url(request.headers.get("host", ""))
+    art_url = dlna_service.art_url(art_id, art_mime, base_url) if art_id else f"/api/media/art?cache_file={res['file']}"
+    return {
+        "ok": True,
+        "cache_file": res["file"],
+        "art_url": art_url,
+        "matched": res.get("matched", ""),
+    }
+
+
+@app.post("/api/media/cover/clear")
+def api_media_cover_clear(payload: CoverTargetRequest) -> dict[str, Any]:
+    remove_custom_cover(
+        title=payload.title,
+        container_id=payload.container_id,
+        folder_key=payload.folder,
+    )
+    dlna_service.index.update_container_art(
+        container_id=payload.container_id,
+        album_title=payload.title,
+        img_path=None,
+    )
+    invalidate_album_cache()
+    upnp_server.bump_update_id()
+    return {"ok": True, "art_url": ""}
 
 
 # -------------------- Saved Playlists & Favorites --------------------

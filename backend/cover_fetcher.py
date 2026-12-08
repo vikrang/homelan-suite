@@ -150,19 +150,191 @@ def _candidate_keys(album_title: str, folder_key: str = "") -> list[str]:
     return keys
 
 
+def _detect_image_ext_mime(data: bytes) -> tuple[str, str] | None:
+    if not data or len(data) < 256:
+        return None
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if data.startswith(b"RIFF") and len(data) >= 12 and data[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "image/gif"
+    return None
+
+
 def get_cached_art_path(album_title: str, folder_key: str = "") -> Path | None:
-    """Look up a cached cover JPEG by normalized album title, cleaned title, alias, or folder path."""
+    """Look up a cached or custom cover image by normalized album title, cleaned title, alias, or folder path."""
     manifest = load_manifest()
-    for norm in _candidate_keys(album_title, folder_key):
+    cands = _candidate_keys(album_title, folder_key)
+    # Prefer user-imported custom covers first
+    for norm in cands:
+        entry = manifest.get(f"custom:{norm}")
+        if entry and entry.get("file"):
+            p = ART_CACHE_DIR / entry["file"]
+            if p.is_file() and p.stat().st_size > 256:
+                return p
+    for norm in cands:
         entry = manifest.get(norm)
         if entry and entry.get("file"):
             p = ART_CACHE_DIR / entry["file"]
-            if p.is_file() and p.stat().st_size > 1000:
+            if p.is_file() and p.stat().st_size > 256:
                 return p
         direct = ART_CACHE_DIR / art_cache_filename(norm)
         if direct.is_file() and direct.stat().st_size > 1000:
             return direct
     return None
+
+
+def get_custom_or_cached_art_path(
+    album_title: str = "",
+    folder_key: str = "",
+    container_id: str = "",
+) -> Path | None:
+    """Look up custom cover by exact container_id first, then custom/cached cover by album title/folder."""
+    manifest = load_manifest()
+    if container_id:
+        entry = manifest.get(f"cid:{container_id}")
+        if entry and entry.get("file"):
+            p = ART_CACHE_DIR / entry["file"]
+            if p.is_file() and p.stat().st_size > 256:
+                return p
+    if album_title or folder_key:
+        return get_cached_art_path(album_title, folder_key)
+    return None
+
+
+def save_custom_cover(
+    image_bytes: bytes,
+    title: str = "",
+    container_id: str = "",
+    artist: str = "",
+    folder_key: str = "",
+) -> dict[str, Any]:
+    """Validate and save a user-imported album/artist/folder cover persistently."""
+    if not image_bytes:
+        raise ValueError("Empty image file")
+    if len(image_bytes) > 15 * 1024 * 1024:
+        raise ValueError("Image is too large (max 15 MB)")
+    detected = _detect_image_ext_mime(image_bytes)
+    if not detected:
+        raise ValueError("Unsupported image format. Please use JPG, PNG, WebP, or GIF.")
+    ext, mime = detected
+
+    key_seed = container_id or folder_key or title or "cover"
+    norm_seed = normalize_art_key(key_seed) or "cover"
+    slug = re.sub(r"[^a-z0-9]+", "_", norm_seed).strip("_")[:42] or "cover"
+    digest = hashlib.md5(f"{key_seed}:{time.time_ns()}".encode("utf-8")).hexdigest()[:10]
+    fname = f"custom_{slug}_{digest}{ext}"
+
+    ART_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    dest = ART_CACHE_DIR / fname
+    dest.write_bytes(image_bytes)
+
+    manifest = load_manifest()
+    meta = {
+        "file": fname,
+        "album": title,
+        "artist": artist,
+        "container_id": container_id,
+        "custom": True,
+        "bytes": len(image_bytes),
+        "updated_at": int(time.time()),
+    }
+    if container_id:
+        manifest[f"cid:{container_id}"] = meta
+    norm_title = normalize_art_key(title)
+    if norm_title:
+        manifest[f"custom:{norm_title}"] = meta
+        manifest[norm_title] = meta
+    cleaned = normalize_art_key(clean_album_query(title))
+    if cleaned and cleaned != norm_title:
+        manifest[f"custom:{cleaned}"] = meta
+        manifest[cleaned] = meta
+    if folder_key:
+        nf = normalize_art_key(folder_key)
+        if nf:
+            manifest[f"custom:{nf}"] = meta
+            manifest[nf] = meta
+    save_manifest(manifest)
+
+    return {
+        "status": "saved",
+        "file": fname,
+        "path": dest,
+        "mime": mime,
+        "bytes": len(image_bytes),
+    }
+
+
+def save_custom_cover_from_url(
+    url: str,
+    title: str = "",
+    container_id: str = "",
+    artist: str = "",
+    folder_key: str = "",
+) -> dict[str, Any]:
+    clean_url = (url or "").strip()
+    parsed = urllib.parse.urlparse(clean_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Please enter a valid http:// or https:// image URL")
+    req = urllib.request.Request(
+        clean_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HomeLANSuite/1.0",
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read(15 * 1024 * 1024 + 1)
+    except Exception as exc:
+        raise ValueError(f"Could not download image URL: {exc}") from exc
+    return save_custom_cover(data, title=title, container_id=container_id, artist=artist, folder_key=folder_key)
+
+
+def remove_custom_cover(title: str = "", container_id: str = "", folder_key: str = "") -> dict[str, Any]:
+    """Remove custom/cached cover mappings for an album/container."""
+    manifest = load_manifest()
+    keys_to_del: set[str] = set()
+    if container_id:
+        keys_to_del.add(f"cid:{container_id}")
+    for norm in _candidate_keys(title, folder_key):
+        keys_to_del.add(f"custom:{norm}")
+        keys_to_del.add(norm)
+
+    removed_files: set[str] = set()
+    removed_count = 0
+    for k in keys_to_del:
+        entry = manifest.pop(k, None)
+        if entry:
+            removed_count += 1
+            if entry.get("file"):
+                removed_files.add(entry["file"])
+
+    # Also remove direct hash file if present
+    for norm in _candidate_keys(title, folder_key):
+        direct = ART_CACHE_DIR / art_cache_filename(norm)
+        if direct.is_file():
+            try:
+                direct.unlink()
+                removed_count += 1
+            except OSError:
+                pass
+
+    still_used = {v.get("file") for v in manifest.values() if isinstance(v, dict) and v.get("file")}
+    for fname in removed_files:
+        if fname not in still_used:
+            p = ART_CACHE_DIR / fname
+            if p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+    save_manifest(manifest)
+    return {"status": "removed", "removed": removed_count}
 
 
 def _clean_term(text: str) -> str:
