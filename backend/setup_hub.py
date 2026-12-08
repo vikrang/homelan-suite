@@ -642,3 +642,130 @@ def schedule_server_restart(delay_sec: float = 0.8) -> dict[str, Any]:
         "port": port,
         "message": f"HomeLAN Suite is restarting on port {port}…",
     }
+
+
+def check_update_status(timeout: int = 15) -> dict[str, Any]:
+    """
+    Read-only update check against GitHub (`git fetch origin <branch>`).
+    Never modifies working tree files or restarts — only reports whether a newer
+    commit is available so the UI can prompt the user to install.
+    """
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    local = get_git_status()
+    node_name = state_manager.get("node_name", "This PC")
+    base_res: dict[str, Any] = {
+        "checked_at": now_iso,
+        "node_name": node_name,
+        "is_git_repo": bool(local.get("is_git_repo")),
+        "branch": local.get("branch") or "main",
+        "local_commit": local.get("commit") or "",
+        "local_ts": int(local.get("commit_ts") or 0),
+        "local_subject": local.get("commit_subject") or "",
+        "remote_commit": "",
+        "remote_ts": 0,
+        "remote_subject": "",
+        "behind_count": 0,
+        "update_available": False,
+        "error": "",
+    }
+    if not local.get("is_git_repo"):
+        base_res["error"] = "Auto-update is not enabled on this installation yet."
+        return base_res
+
+    branch = base_res["branch"]
+    try:
+        fetch = _run_git(["fetch", "origin", branch], timeout=timeout)
+    except subprocess.TimeoutExpired:
+        base_res["error"] = "Update server timed out — check internet connection."
+        return base_res
+    except Exception as exc:
+        base_res["error"] = str(exc)
+        return base_res
+
+    if fetch.returncode != 0:
+        base_res["error"] = "Could not contact update server (offline or sign-in required)."
+        return base_res
+
+    rev = _run_git(["log", "-1", "--format=%h|%ct|%s", f"origin/{branch}"], timeout=6)
+    if rev.returncode == 0 and "|" in rev.stdout:
+        parts = rev.stdout.strip().split("|", 2)
+        base_res["remote_commit"] = parts[0].strip()
+        if len(parts) >= 2 and parts[1].strip().isdigit():
+            base_res["remote_ts"] = int(parts[1].strip())
+        if len(parts) >= 3:
+            base_res["remote_subject"] = parts[2].strip()
+
+    ahead = _run_git(["rev-list", "--count", f"HEAD..origin/{branch}"], timeout=6)
+    behind = int(ahead.stdout.strip()) if ahead.returncode == 0 and ahead.stdout.strip().isdigit() else 0
+    base_res["behind_count"] = behind
+    base_res["update_available"] = behind > 0 and base_res["remote_commit"] != base_res["local_commit"]
+    return base_res
+
+
+class UpdateNotifierService:
+    """
+    Antivirus-style background update checker (read-only).
+    Checks GitHub shortly after boot and every 15 minutes; caches status so the UI
+    can immediately show an "Update Available — Install Now" prompt banner.
+    """
+
+    CHECK_INTERVAL_SEC = 900.0  # 15 minutes
+
+    def __init__(self) -> None:
+        import threading
+
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: Any = None
+        self._cached: dict[str, Any] = {}
+        self._last_check_ts = 0.0
+
+    def start(self) -> None:
+        import threading
+
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop.clear()
+            t = threading.Thread(target=self._loop, name="homelan-update-checker", daemon=True)
+            t.start()
+            self._thread = t
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        if self._stop.wait(8.0):
+            return
+        while not self._stop.is_set():
+            try:
+                self.refresh(force=True)
+            except Exception:
+                pass
+            if self._stop.wait(self.CHECK_INTERVAL_SEC):
+                break
+
+    def refresh(self, force: bool = False) -> dict[str, Any]:
+        import time
+
+        now = time.monotonic()
+        with self._lock:
+            if not force and self._cached and (now - self._last_check_ts) < 300.0:
+                return dict(self._cached)
+        res = check_update_status(timeout=15)
+        with self._lock:
+            self._cached = res
+            self._last_check_ts = time.monotonic()
+            return dict(res)
+
+    def get_status(self, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            has_cache = bool(self._cached)
+        if force or not has_cache:
+            return self.refresh(force=True)
+        return self.refresh(force=False)
+
+
+update_notifier = UpdateNotifierService()

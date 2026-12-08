@@ -112,6 +112,7 @@ from .setup_hub import (
     remove_autostart,
     run_git_pull,
     schedule_server_restart,
+    update_notifier,
 )
 from .system_tools import (
     get_disk_health,
@@ -131,7 +132,9 @@ async def lifespan(_: FastAPI):
     discovery_service.start()
     upnp_server.start()
     dlna_service.start()
+    update_notifier.start()
     yield
+    update_notifier.stop()
     project_manager.stop_all()
     dlna_service.stop()
     upnp_server.stop()
@@ -1352,6 +1355,12 @@ def api_setup_autostart(payload: AutoStartRequest) -> dict[str, Any]:
     if payload.action == "remove":
         return remove_autostart()
     return install_autostart()
+
+
+@app.get("/api/setup/update-status")
+def api_setup_update_status(force: bool = Query(False)) -> dict[str, Any]:
+    """Read-only check whether a newer GitHub commit is available (for update prompt banner)."""
+    return update_notifier.get_status(force=force)
 
 
 @app.post("/api/setup/check-update")

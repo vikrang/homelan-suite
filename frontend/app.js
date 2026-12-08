@@ -527,6 +527,8 @@
         renderSidebarNodes();
         await loadDrives(false);
         if (state.view === "projects") loadProjectsView();
+        if (state.view === "setup") loadSetupView();
+        window.__homelanCheckUpdateBanner?.(false, false);
         setMobileSidebar(false);
       });
     });
@@ -6689,22 +6691,13 @@
       const gitBadge = $("#setupGitBadge");
       const gitInfo = $("#setupGitInfo");
       if (gitBadge) {
-        if (git.is_git_repo && git.commit) {
-          gitBadge.textContent = `${git.branch || "main"} @ ${git.commit}${git.dirty ? " (modified)" : ""}`;
-          gitBadge.className = "badge badge-online";
-        } else if (git.is_git_repo) {
-          gitBadge.textContent = "Git Repo";
-          gitBadge.className = "badge";
-        } else {
-          gitBadge.textContent = "ZIP Install (Auto-Sync Ready)";
-          gitBadge.className = "badge badge-online";
-        }
+        gitBadge.textContent = git.commit ? `Version ${git.commit}` : "Installed";
+        gitBadge.className = "badge badge-online";
       }
       if (gitInfo) {
         const pcName = data.node?.node_name || "this PC";
-        gitInfo.innerHTML = git.is_git_repo
-          ? `<strong>${esc(pcName)}</strong> is on <code>${esc(git.branch || "main")} @ ${esc(git.commit || "?")}</code>${git.commit_subject ? ` — <em>${esc(git.commit_subject)}</em>` : ""}. Click <strong>Check Git &amp; Update Now</strong> to pull and restart only if a newer commit is found.`
-          : `<strong>${esc(pcName)}</strong> was installed from a ZIP (no <code>.git</code> folder). Clone the repo with Git to enable direct 1-click Git updates.`;
+        gitInfo.innerHTML =
+          `<strong>${esc(pcName)}</strong> automatically checks for updates in the background and notifies you when a newer version is ready. Everything updates automatically in the backend.`;
       }
       const lanUrl = data.lan_url || window.location.origin;
       const urlEl = $("#setupLanUrl");
@@ -8046,36 +8039,95 @@
       }
     };
 
+    const dismissedUpdateKeys = new Set();
+
+    async function checkUpdateBanner(force = false, showToast = false) {
+      const banner = $("#updateNotifyBanner");
+      const msgEl = $("#updateBannerMsg");
+      const dotEl = $("#topbarUpdateDot");
+      const topBtn = $("#btnTopbarCheckUpdate");
+      const targetNode = state.activeNodeId;
+      try {
+        const data = await apiFetch(`/setup/update-status?force=${force ? "true" : "false"}`);
+        if (state.activeNodeId !== targetNode) return;
+        const avail = !!data.update_available;
+        if (dotEl) dotEl.classList.toggle("hidden", !avail);
+        if (topBtn) {
+          topBtn.title = avail
+            ? `Update available for ${data.node_name || "this PC"} (${data.behind_count} new commit(s)) — Click to review`
+            : `Check for Updates (${data.local_commit || "latest"})`;
+        }
+        const key = `${targetNode}:${data.remote_commit || ""}`;
+        if (avail) {
+          if (msgEl) {
+            const pc = data.node_name || "This PC";
+            const what = data.remote_subject ? ` — ${data.remote_subject}` : "";
+            msgEl.innerHTML =
+              `A newer version of HomeLAN Suite is ready for <strong>${esc(pc)}</strong>${esc(what)}.`;
+          }
+          if (force) dismissedUpdateKeys.delete(key);
+          if (banner && !dismissedUpdateKeys.has(key)) {
+            banner.classList.remove("hidden");
+            banner.dataset.updateKey = key;
+          }
+          if (showToast) {
+            toast(`A new update is ready for ${data.node_name || "this PC"} — click Install Update above.`, "info");
+          }
+        } else {
+          if (banner) banner.classList.add("hidden");
+          if (showToast) {
+            if (data.error) {
+              toast(`Could not check updates on ${data.node_name || "this PC"}: ${data.error}`, "error");
+            } else {
+              toast(`✅ ${data.node_name || "This PC"} is already on the latest version.`, "success");
+            }
+          }
+        }
+      } catch (err) {
+        if (banner) banner.classList.add("hidden");
+        if (dotEl) dotEl.classList.add("hidden");
+        if (showToast) toast(`Could not check updates: ${err.message}`, "error");
+      }
+    }
+    window.__homelanCheckUpdateBanner = checkUpdateBanner;
+
     const runOneClickGitCheckUpdate = async (triggerBtn) => {
       const outEl = $("#setupUpdateOut");
-      const isIconOnly = triggerBtn && triggerBtn.id === "btnTopbarCheckUpdate";
+      const banner = $("#updateNotifyBanner");
       const origHtml = triggerBtn ? triggerBtn.innerHTML : "";
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        if (!isIconOnly) triggerBtn.textContent = "⏳ Checking Git…";
+        triggerBtn.textContent = "⏳ Updating…";
       }
-      if (outEl && !isIconOnly) {
+      if (outEl) {
         outEl.classList.remove("hidden");
-        outEl.textContent = "Checking GitHub for a newer commit…";
+        outEl.textContent = "Checking and installing the latest HomeLAN Suite update…";
       }
-      toast("Checking GitHub for updates…", "info");
+      toast("Updating HomeLAN Suite…", "info");
       try {
         const res = await apiFetch("/setup/check-update", { method: "POST" });
-        if (outEl && !isIconOnly) {
+        if (outEl) {
           outEl.classList.remove("hidden");
-          outEl.textContent = res.message || (res.updated ? "Updated!" : "Already up to date.");
+          outEl.textContent = res.updated
+            ? "Latest update installed! Restarting HomeLAN Suite…"
+            : "Already running the latest version.";
         }
         if (res.updated && res.restarting) {
-          toast(res.message || "Newer commit found — updating & restarting…", "success");
-          await waitForReconnect(apiBase(), isIconOnly ? null : outEl, state.activeNodeId === "local");
+          if (banner) banner.classList.add("hidden");
+          $("#topbarUpdateDot")?.classList.add("hidden");
+          toast("Update installed! Restarting HomeLAN Suite…", "success");
+          await waitForReconnect(apiBase(), outEl, state.activeNodeId === "local");
+          checkUpdateBanner(false, false);
         } else {
-          toast(res.message || "Already up to date!", "success");
+          if (banner) banner.classList.add("hidden");
+          $("#topbarUpdateDot")?.classList.add("hidden");
+          toast("✅ Already running the latest version!", "success");
           if (state.view === "setup") await loadSetupView();
         }
       } catch (err) {
-        if (outEl && !isIconOnly) {
+        if (outEl) {
           outEl.classList.remove("hidden");
-          outEl.textContent = `Error: ${err.message}`;
+          outEl.textContent = `Update failed: ${err.message}`;
         }
         toast(err.message, "error");
       } finally {
@@ -8114,7 +8166,15 @@
       }
     };
 
-    $("#btnTopbarCheckUpdate")?.addEventListener("click", (e) => runOneClickGitCheckUpdate(e.currentTarget));
+    $("#btnTopbarCheckUpdate")?.addEventListener("click", () => checkUpdateBanner(true, true));
+    $("#btnBannerInstallUpdate")?.addEventListener("click", (e) => runOneClickGitCheckUpdate(e.currentTarget));
+    $("#btnBannerDismissUpdate")?.addEventListener("click", () => {
+      const banner = $("#updateNotifyBanner");
+      if (banner) {
+        if (banner.dataset.updateKey) dismissedUpdateKeys.add(banner.dataset.updateKey);
+        banner.classList.add("hidden");
+      }
+    });
     $("#btnSetupCheckUpdate")?.addEventListener("click", (e) => runOneClickGitCheckUpdate(e.currentTarget));
     $("#btnSetupRestartOnly")?.addEventListener("click", (e) => runRestartOnly(e.currentTarget));
 
@@ -8987,9 +9047,11 @@
     await loadDevices();
     await loadDrives(false);
 
-    // Periodic lightweight refresh of live peers & system stats
+    // Periodic lightweight refresh of live peers, system stats & update notifications
     setInterval(loadDevices, 8000);
     setInterval(loadLocalInfo, 20000);
+    setTimeout(() => window.__homelanCheckUpdateBanner?.(false, false), 1500);
+    setInterval(() => window.__homelanCheckUpdateBanner?.(false, false), 600000);
   }
 
   init();

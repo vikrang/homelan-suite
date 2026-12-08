@@ -9,7 +9,7 @@
   <title>HomeLAN Suite — Storage Pool, Media & WOL</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261208b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261208e" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -69,8 +69,9 @@
 
       <div class="topbar-right">
         <div class="sys-mini" id="sysStatsBadge" title="Local CPU / RAM">--</div>
-        <button id="btnTopbarCheckUpdate" class="icon-btn" title="Check Git & Update" aria-label="Check for Updates">
+        <button id="btnTopbarCheckUpdate" class="icon-btn update-icon-btn" title="Check for Updates" aria-label="Check for Updates">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span id="topbarUpdateDot" class="update-dot hidden" aria-hidden="true"></span>
         </button>
         <button id="btnOpenManual" class="icon-btn" title="User Manual & Help" aria-label="User Manual">?</button>
         <button id="btnThemeToggle" class="icon-btn" title="Switch Light / Dark Theme" aria-label="Toggle Theme">
@@ -82,6 +83,18 @@
         </button>
       </div>
     </header>
+
+    <!-- Automatic Update Available Banner (Antivirus-style Install Prompt) -->
+    <div id="updateNotifyBanner" class="update-banner hidden" role="status" aria-live="polite">
+      <div class="update-banner-text">
+        <span class="update-banner-pill">⬆ Update Available</span>
+        <span id="updateBannerMsg">A newer version of HomeLAN Suite is ready to install.</span>
+      </div>
+      <div class="update-banner-actions">
+        <button id="btnBannerInstallUpdate" class="btn btn-primary btn-sm">⬇ Install Update</button>
+        <button id="btnBannerDismissUpdate" class="btn btn-ghost btn-sm">Later</button>
+      </div>
+    </div>
 
     <!-- Main Workspace -->
     <div class="workspace">
@@ -723,13 +736,13 @@
 
           <div class="panel-card">
             <div class="panel-header-row">
-              <h3>🔄 Check Git &amp; Update</h3>
+              <h3>🔄 Software Updates</h3>
               <span id="setupGitBadge" class="badge">Checking…</span>
             </div>
-            <p class="muted" id="setupGitInfo" style="margin:0;">Checks GitHub directly for a newer commit on this PC — if one is found, pulls and restarts automatically.</p>
+            <p class="muted" id="setupGitInfo" style="margin:0;">HomeLAN Suite automatically checks for updates in the background and prompts you to install when a newer version is ready.</p>
             <div class="action-group" style="margin-top:10px; flex-wrap:wrap;">
-              <button id="btnSetupCheckUpdate" class="btn btn-primary">🔄 Check Git &amp; Update Now</button>
-              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart Server</button>
+              <button id="btnSetupCheckUpdate" class="btn btn-primary">🔄 Check &amp; Install Latest Update</button>
+              <button id="btnSetupRestartOnly" class="btn btn-ghost">↻ Restart Service</button>
             </div>
             <pre id="setupUpdateOut" class="terminal-output hidden" style="margin-top:10px; max-height:160px;"></pre>
           </div>
@@ -1009,6 +1022,6 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261208d"></script>
+  <script src="/static/app.js?v=20261208e"></script>
 </body>
 </html>
